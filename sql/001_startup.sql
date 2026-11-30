@@ -199,6 +199,12 @@ ALTER TABLE gallery_order_comments
 ALTER TABLE gallery_items
     ADD COLUMN IF NOT EXISTS is_sold BOOLEAN NOT NULL DEFAULT FALSE;
 
+ALTER TABLE gallery_items
+    ADD COLUMN IF NOT EXISTS reservation_expires_at TIMESTAMPTZ;
+
+ALTER TABLE gallery_items
+    ADD COLUMN IF NOT EXISTS reserved_checkout_session_id VARCHAR(255);
+
 ALTER TABLE commission_requests
     ADD COLUMN IF NOT EXISTS applied_review_discount_cents INTEGER NOT NULL DEFAULT 0;
 
@@ -226,6 +232,7 @@ WHERE NOT EXISTS (
 CREATE INDEX IF NOT EXISTS ix_gallery_items_display_order ON gallery_items (display_order);
 CREATE INDEX IF NOT EXISTS ix_gallery_items_is_published ON gallery_items (is_published);
 CREATE INDEX IF NOT EXISTS ix_gallery_items_is_sold ON gallery_items (is_sold);
+CREATE INDEX IF NOT EXISTS ix_gallery_items_reservation_expires_at ON gallery_items (reservation_expires_at);
 CREATE INDEX IF NOT EXISTS ix_gallery_item_images_gallery_item_id ON gallery_item_images (gallery_item_id);
 CREATE INDEX IF NOT EXISTS ix_gallery_item_images_display_order ON gallery_item_images (display_order);
 CREATE INDEX IF NOT EXISTS ix_gallery_orders_order_number ON gallery_orders (order_number);

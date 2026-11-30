@@ -109,6 +109,8 @@ class GalleryItem(Base):
     s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     price_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_sold: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    reservation_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    reserved_checkout_session_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0, index=True)
     is_published: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)

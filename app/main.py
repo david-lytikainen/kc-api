@@ -23,9 +23,17 @@ def sync_bootstrap_lookup_tables() -> None:
         session.commit()
 
 
+def sync_gallery_reservation_columns() -> None:
+    with engine.begin() as connection:
+        connection.execute(text("alter table gallery_items add column if not exists reservation_expires_at timestamptz"))
+        connection.execute(text("alter table gallery_items add column if not exists reserved_checkout_session_id varchar(255)"))
+        connection.execute(text("create index if not exists ix_gallery_items_reservation_expires_at on gallery_items (reservation_expires_at)"))
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     Base.metadata.create_all(bind=engine)
+    sync_gallery_reservation_columns()
     sync_bootstrap_lookup_tables()
     yield
 
