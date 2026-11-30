@@ -169,13 +169,11 @@ ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO commission_statuses (name)
 VALUES
-    ('submitted'),
-    ('quoted'),
-    ('declined'),
-    ('accepted'),
-    ('in_progress'),
-    ('shipped'),
-    ('delivered')
+    ('Submitted'),
+    ('Payment'),
+    ('In Progress'),
+    ('Shipped'),
+    ('Delivered')
 ON CONFLICT (name) DO NOTHING;
 
 ALTER TABLE commission_requests

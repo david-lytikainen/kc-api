@@ -17,12 +17,16 @@ from app.config import ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD, AWS_REGION, JWT_
 from app.image_uploads import prepare_image_upload
 from app.reads import read_all, read_one, refresh
 from app.dto import AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, QuoteRequest, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
-from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_ACCEPTED, STATUS_DECLINED, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_QUOTED, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, Role
+from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_PAYMENT, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, Role
 
 
 router = APIRouter()
 EMAILS_DIR = Path(__file__).with_name("emails")
 GALLERY_SHIPPING_COUNTRIES = ["US", "CA", "GB", "AU", "NZ"]
+LEGACY_STATUS_QUOTED = "quoted"
+LEGACY_STATUS_SUBMITTED = "submitted"
+LEGACY_STATUS_IN_PROGRESS = "in_progress"
+LEGACY_STATUS_SHIPPED = "shipped"
 
 
 def build_admin_response() -> UserResponse:
@@ -144,7 +148,7 @@ def mark_gallery_order_paid(session: Session, order: GalleryOrder, checkout_sess
     customer_details = checkout_session.get("customer_details") or {}
     shipping_details = checkout_session.get("shipping_details") or {}
     shipping_address = shipping_details.get("address") or {}
-    order.status_id = get_status_by_name(session, STATUS_ACCEPTED).id
+    order.status_id = get_status_by_name(session, STATUS_IN_PROGRESS).id
     order.is_paid = True
     order.customer_name = customer_details.get("name") or shipping_details.get("name") or "Customer"
     order.customer_email = customer_details.get("email") or order.customer_email
@@ -248,8 +252,8 @@ def create_review_reward(review: CustomerReview) -> None:
 
 
 def create_gallery_order(session: Session, *, order_number: str, item: GalleryItem, customer_email: str, checkout_session_id: str, applied_review_discount_cents: int) -> None:
-    submitted_status = get_status_by_name(session, STATUS_SUBMITTED)
-    session.add(GalleryOrder(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=item.price_cents, applied_review_discount_cents=applied_review_discount_cents, status_id=submitted_status.id, is_paid=False, customer_name="Customer", customer_email=customer_email, stripe_checkout_session_id=checkout_session_id))
+    payment_status = get_status_by_name(session, STATUS_PAYMENT)
+    session.add(GalleryOrder(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=item.price_cents, applied_review_discount_cents=applied_review_discount_cents, status_id=payment_status.id, is_paid=False, customer_name="Customer", customer_email=customer_email, stripe_checkout_session_id=checkout_session_id))
 
 
 def settle_previous_gallery_checkout(session: Session, checkout_session_id: str, checkout_session: dict) -> None:
@@ -357,7 +361,7 @@ def build_order_response_for_request(session: Session, order: CommissionRequest,
 def build_gallery_order_response(session: Session, order: GalleryOrder, viewer_is_admin: bool) -> CommissionOrderResponse:
     item = read_one(session, GalleryItem, "select * from gallery_items where id = :id", {"id": order.gallery_item_id}) if order.gallery_item_id else None
     image_url = build_presigned_s3_url(item.s3_key if item else None, order.item_image_url)
-    status = "payment_processing" if not order.is_paid else (order.status.name if order.status else STATUS_ACCEPTED)
+    status = order.status.name if order.status else (STATUS_IN_PROGRESS if order.is_paid else STATUS_PAYMENT)
     response_files = [CommissionFileResponse(id=order.id, file_name=order.item_title, file_url=image_url, content_type="image/*", size_bytes=0, created_at=order.created_at)] if image_url else []
     comments = load_gallery_order_comments(session, order.id)
     review = get_review_for_order(session, order.order_number)
@@ -459,7 +463,7 @@ def get_gallery_order_comment_or_404(session: Session, order: GalleryOrder, comm
 
 
 def mark_order_paid(session: Session, order: CommissionRequest, checkout_session_id: str) -> CommissionRequest:
-    order.status_id = get_status_by_name(session, STATUS_ACCEPTED).id
+    order.status_id = get_status_by_name(session, STATUS_IN_PROGRESS).id
     order.stripe_checkout_session_id = checkout_session_id
     session.commit()
     refresh(session, order)
@@ -619,7 +623,7 @@ def list_admin_orders(page: int = Query(default=1, ge=1), page_size: int = Query
             CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="commission", customer_name=order.customer_name, customer_email=order.customer_email, category_name=category_by_id[order.category_id].name if order.category_id and order.category_id in category_by_id else order.custom_category_name or "Custom", status=status_name(order), amount_cents=order.quote_amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in commission_orders
         ] + [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else STATUS_ACCEPTED, amount_cents=order.amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else (STATUS_IN_PROGRESS if order.is_paid else STATUS_PAYMENT), amount_cents=order.amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in gallery_orders
         ] + [
             CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery_inquiry", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=STATUS_SUBMITTED, amount_cents=order.amount_cents, customer_confirmed_at=None, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
@@ -806,23 +810,11 @@ def delete_comment(order_number: str, comment_id: int, authorization: str | None
         return {"status": "deleted"}
 
 
-@router.post("/orders/{order_number}/decline", response_model=CommissionOrderResponse)
-def decline_order(order_number: str) -> CommissionOrderResponse:
-    with SessionLocal() as session:
-        order = get_order_or_404(session, order_number)
-        if status_name(order) != STATUS_QUOTED:
-            raise HTTPException(status_code=400, detail="Only quoted orders can be declined.")
-        order.status_id = get_status_by_name(session, STATUS_DECLINED).id
-        session.commit()
-        refresh(session, order)
-        return build_order_response_for_request(session, order, viewer_is_admin=False)
-
-
 @router.post("/orders/{order_number}/checkout")
 def create_order_checkout(order_number: str) -> dict[str, str]:
     with SessionLocal() as session:
         order = get_order_or_404(session, order_number)
-        if status_name(order) != STATUS_QUOTED or not order.quote_amount_cents:
+        if status_name(order) not in {STATUS_PAYMENT, LEGACY_STATUS_QUOTED} or not order.quote_amount_cents:
             raise HTTPException(status_code=400, detail="This order is not ready for payment.")
         if not STRIPE_SECRET_KEY:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
@@ -1016,6 +1008,8 @@ def set_order_quote(order_number: str, payload: QuoteRequest, authorization: str
     with SessionLocal() as session:
         get_current_admin_user(session, authorization)
         order = get_order_or_404(session, order_number)
+        if status_name(order) not in {STATUS_SUBMITTED, LEGACY_STATUS_SUBMITTED}:
+            raise HTTPException(status_code=400, detail="Only submitted orders can be quoted.")
         try:
             amount = Decimal(payload.quote_amount).quantize(Decimal("0.01"))
         except InvalidOperation as exc:
@@ -1023,36 +1017,26 @@ def set_order_quote(order_number: str, payload: QuoteRequest, authorization: str
         if amount <= 0:
             raise HTTPException(status_code=400, detail="Quote amount must be greater than zero.")
         order.quote_amount_cents = int(amount * 100)
-        order.status_id = get_status_by_name(session, STATUS_QUOTED).id
+        order.status_id = get_status_by_name(session, STATUS_PAYMENT).id
         session.commit()
         refresh(session, order)
-        send_order_status_email(order.customer_email, order.order_number, STATUS_QUOTED)
-        return build_order_response_for_request(session, order, viewer_is_admin=True)
-
-
-@router.post("/admin/orders/{order_number}/decline", response_model=CommissionOrderResponse)
-def admin_decline_order(order_number: str, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
-    with SessionLocal() as session:
-        get_current_admin_user(session, authorization)
-        order = get_order_or_404(session, order_number)
-        order.status_id = get_status_by_name(session, STATUS_DECLINED).id
-        session.commit()
-        refresh(session, order)
-        send_order_status_email(order.customer_email, order.order_number, STATUS_DECLINED)
+        send_order_status_email(order.customer_email, order.order_number, STATUS_PAYMENT)
         return build_order_response_for_request(session, order, viewer_is_admin=True)
 
 
 @router.post("/admin/orders/{order_number}/status", response_model=CommissionOrderResponse)
 def update_order_status(order_number: str, payload: StatusUpdateRequest, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
-    allowed_statuses = {STATUS_ACCEPTED, STATUS_IN_PROGRESS, STATUS_SHIPPED, STATUS_DELIVERED}
+    allowed_statuses = {STATUS_IN_PROGRESS, STATUS_SHIPPED, STATUS_DELIVERED}
     if payload.status not in allowed_statuses:
         raise HTTPException(status_code=400, detail="Unsupported status transition.")
     with SessionLocal() as session:
         get_current_admin_user(session, authorization)
         order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
         if order:
-            if payload.status == STATUS_ACCEPTED and not order.quote_amount_cents:
-                raise HTTPException(status_code=400, detail="Set a quote before marking the order accepted.")
+            current_status = status_name(order)
+            expected_status = {STATUS_IN_PROGRESS: STATUS_SHIPPED, STATUS_SHIPPED: STATUS_DELIVERED, LEGACY_STATUS_IN_PROGRESS: STATUS_SHIPPED, LEGACY_STATUS_SHIPPED: STATUS_DELIVERED}.get(current_status)
+            if payload.status != expected_status:
+                raise HTTPException(status_code=400, detail="Order status can only advance after payment and in sequence.")
             order.status_id = get_status_by_name(session, payload.status).id
             session.commit()
             refresh(session, order)
@@ -1063,6 +1047,10 @@ def update_order_status(order_number: str, payload: StatusUpdateRequest, authori
             raise HTTPException(status_code=404, detail="Order not found.")
         if not gallery_order.is_paid:
             raise HTTPException(status_code=400, detail="Gallery payment is still processing.")
+        current_status = gallery_order.status.name if gallery_order.status else ""
+        expected_status = {STATUS_IN_PROGRESS: STATUS_SHIPPED, STATUS_SHIPPED: STATUS_DELIVERED, LEGACY_STATUS_IN_PROGRESS: STATUS_SHIPPED, LEGACY_STATUS_SHIPPED: STATUS_DELIVERED}.get(current_status)
+        if payload.status != expected_status:
+            raise HTTPException(status_code=400, detail="Order status can only advance after payment and in sequence.")
         gallery_order.status_id = get_status_by_name(session, payload.status).id
         session.commit()
         refresh(session, gallery_order)
