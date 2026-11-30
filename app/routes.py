@@ -671,7 +671,8 @@ async def create_commission_request(customer_name: str = Form(...), customer_ema
         if prepared_files:
             client = get_s3_client()
             for file, content in prepared_files:
-                content, filename, content_type = prepare_image_upload(content, file.filename or "reference-image", file.content_type)
+                filename = file.filename or "reference-image"
+                content_type = file.content_type
                 key = f"commissions/{order.order_number}/{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S')}-{filename}"
                 client.put_object(Bucket=S3_BUCKET, Key=key, Body=content, ContentType=content_type)
                 session.add(CommissionFile(commission_request_id=order.id, file_name=filename, s3_key=key, content_type=content_type or "application/octet-stream", size_bytes=len(content)))
