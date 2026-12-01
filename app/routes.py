@@ -901,7 +901,7 @@ def create_gallery_checkout(item_id: int) -> dict[str, str]:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
         item = get_gallery_item_for_checkout(session, item_id)
         order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, order_number=order_number, customer_email="", success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}", metadata={"order_kind": "gallery", "order_number": order_number, "gallery_item_id": str(item.id)})
+        checkout = begin_gallery_checkout(session, item=item, order_number=order_number, customer_email="", success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}", metadata={"order_kind": "gallery", "order_number": order_number, "gallery_item_id": str(item.id)})
         return {"url": checkout.url}
 
 
@@ -915,7 +915,7 @@ def create_gallery_inquiry_checkout(order_number: str) -> dict[str, str]:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
         item = get_gallery_item_for_checkout(session, inquiry.gallery_item_id)
         purchase_order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number})
+        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number})
         return {"url": checkout.url}
 
 
@@ -929,13 +929,28 @@ def confirm_checkout(order_number: str, payload: CheckoutConfirmRequest) -> Comm
     if checkout_session.payment_status != "paid":
         raise HTTPException(status_code=400, detail="Checkout session is not paid.")
     with SessionLocal() as session:
-        order = get_order_or_404(session, order_number)
-        order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
-        order = mark_order_paid(session, order, payload.checkout_session_id)
-        if mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number):
+        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
+        if order:
+            order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
+            order = mark_order_paid(session, order, payload.checkout_session_id)
+            if mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number):
+                session.commit()
+                refresh(session, order)
+            return build_order_response_for_request(session, order, viewer_is_admin=False)
+
+        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number for update", {"order_number": order_number})
+        if not gallery_order:
+            raise HTTPException(status_code=404, detail="Order not found.")
+        if gallery_order.stripe_checkout_session_id != payload.checkout_session_id:
+            raise HTTPException(status_code=400, detail="Checkout session does not match the order.")
+        if not gallery_order.is_paid:
+            mark_gallery_order_paid(session, gallery_order, checkout_session)
             session.commit()
-            refresh(session, order)
-        return build_order_response_for_request(session, order, viewer_is_admin=False)
+            refresh(session, gallery_order)
+            if gallery_order.customer_email:
+                link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{gallery_order.order_number}"
+                send_plain_email(gallery_order.customer_email, f"Your gallery order {gallery_order.order_number}", render_email_template("gallery_order.txt", order_number=gallery_order.order_number, link=link))
+        return build_gallery_order_response(session, gallery_order, viewer_is_admin=False)
 
 
 @router.post("/orders/{order_number}/confirm-received", response_model=CommissionOrderResponse)
@@ -1017,7 +1032,7 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         if not checkout_session_id:
             return {"received": True}
         with SessionLocal() as session:
-            order = read_one(session, GalleryOrder, "select * from gallery_orders where stripe_checkout_session_id = :stripe_checkout_session_id", {"stripe_checkout_session_id": checkout_session_id})
+            order = read_one(session, GalleryOrder, "select * from gallery_orders where stripe_checkout_session_id = :stripe_checkout_session_id for update", {"stripe_checkout_session_id": checkout_session_id})
             if not order:
                 return {"received": True}
             if order.is_paid:
