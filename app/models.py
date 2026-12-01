@@ -17,7 +17,9 @@ STATUS_PAYMENT = "Payment"
 STATUS_IN_PROGRESS = "In Progress"
 STATUS_SHIPPED = "Shipped"
 STATUS_DELIVERED = "Delivered"
-COMMISSION_STATUS_NAMES = [STATUS_SUBMITTED, STATUS_PAYMENT, STATUS_IN_PROGRESS, STATUS_SHIPPED, STATUS_DELIVERED]
+STATUS_INQUIRY = "Inquiry"
+STATUS_ORDERED = "Ordered"
+COMMISSION_STATUS_NAMES = [STATUS_SUBMITTED, STATUS_PAYMENT, STATUS_IN_PROGRESS, STATUS_SHIPPED, STATUS_DELIVERED, STATUS_INQUIRY, STATUS_ORDERED]
 
 
 class Role(Base):
@@ -65,6 +67,7 @@ class CommissionRequest(Base):
     quote_amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
     applied_review_discount_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     stripe_checkout_session_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    tracking_link: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     customer_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
@@ -152,6 +155,7 @@ class GalleryOrder(Base):
     shipping_country: Mapped[str | None] = mapped_column(String(64), nullable=True)
     stripe_checkout_session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
     customer_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tracking_link: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     status: Mapped[CommissionStatusType | None] = relationship(lazy="raise")
@@ -166,10 +170,12 @@ class GalleryInquiry(Base):
     item_title: Mapped[str] = mapped_column(String(255), nullable=False)
     item_image_url: Mapped[str] = mapped_column(String(1024), nullable=False)
     amount_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status_id: Mapped[int] = mapped_column(ForeignKey("commission_statuses.id"), nullable=False, index=True)
     customer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="Customer")
     customer_email: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    status: Mapped[CommissionStatusType] = relationship(lazy="raise")
 
 
 class GalleryInquiryComment(Base):
@@ -198,6 +204,18 @@ class GalleryOrderComment(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     author_role: Mapped[Role] = relationship(lazy="raise")
+
+
+class OrderQuoteItem(Base):
+    __tablename__ = "order_quote_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_number: Mapped[str] = mapped_column(String(6), nullable=False, index=True)
+    label: Mapped[str] = mapped_column(String(255), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
+    display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
 class CustomerReview(Base):

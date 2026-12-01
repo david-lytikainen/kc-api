@@ -16,8 +16,8 @@ import stripe
 from app.config import ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD, AWS_REGION, JWT_SECRET, MAIL_PASSWORD, MAIL_PORT, MAIL_SERVER, MAIL_USERNAME, PUBLIC_APP_BASE_URL, S3_BUCKET, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, SessionLocal
 from app.image_uploads import prepare_image_upload
 from app.reads import read_all, read_one, refresh
-from app.dto import AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, QuoteRequest, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
-from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_PAYMENT, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, Role
+from app.dto import AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, QuoteRequest, QuoteItemResponse, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
+from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_INQUIRY, STATUS_ORDERED, STATUS_PAYMENT, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, OrderQuoteItem, Role
 
 
 router = APIRouter()
@@ -148,7 +148,7 @@ def mark_gallery_order_paid(session: Session, order: GalleryOrder, checkout_sess
     customer_details = checkout_session.get("customer_details") or {}
     shipping_details = checkout_session.get("shipping_details") or {}
     shipping_address = shipping_details.get("address") or {}
-    order.status_id = get_status_by_name(session, STATUS_IN_PROGRESS).id
+    order.status_id = get_status_by_name(session, STATUS_ORDERED).id
     order.is_paid = True
     order.customer_name = customer_details.get("name") or shipping_details.get("name") or "Customer"
     order.customer_email = customer_details.get("email") or order.customer_email
@@ -251,9 +251,9 @@ def create_review_reward(review: CustomerReview) -> None:
     review.stripe_promotion_code_id = promotion_code.id
 
 
-def create_gallery_order(session: Session, *, order_number: str, item: GalleryItem, customer_email: str, checkout_session_id: str, applied_review_discount_cents: int) -> None:
+def create_gallery_order(session: Session, *, order_number: str, item: GalleryItem, customer_email: str, checkout_session_id: str, applied_review_discount_cents: int, amount_cents: int | None = None) -> None:
     payment_status = get_status_by_name(session, STATUS_PAYMENT)
-    session.add(GalleryOrder(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=item.price_cents, applied_review_discount_cents=applied_review_discount_cents, status_id=payment_status.id, is_paid=False, customer_name="Customer", customer_email=customer_email, stripe_checkout_session_id=checkout_session_id))
+    session.add(GalleryOrder(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=amount_cents if amount_cents is not None else item.price_cents, applied_review_discount_cents=applied_review_discount_cents, status_id=payment_status.id, is_paid=False, customer_name="Customer", customer_email=customer_email, stripe_checkout_session_id=checkout_session_id))
 
 
 def settle_previous_gallery_checkout(session: Session, checkout_session_id: str, checkout_session: dict) -> None:
@@ -303,11 +303,12 @@ def get_gallery_item_for_checkout(session: Session, item_id: int) -> GalleryItem
     return item
 
 
-def begin_gallery_checkout(session: Session, *, item: GalleryItem, order_number: str, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str]) -> stripe.checkout.Session:
-    checkout = create_checkout_session(success_url=success_url, cancel_url=cancel_url, customer_email=customer_email or None, amount_cents=item.price_cents, product_name=item.title, metadata=metadata, collect_shipping=True)
+def begin_gallery_checkout(session: Session, *, item: GalleryItem, order_number: str, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str], amount_cents: int | None = None) -> stripe.checkout.Session:
+    checkout_amount_cents = amount_cents if amount_cents is not None else item.price_cents
+    checkout = create_checkout_session(success_url=success_url, cancel_url=cancel_url, customer_email=customer_email or None, amount_cents=checkout_amount_cents, product_name=item.title, metadata=metadata, collect_shipping=True)
     item.reservation_expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     item.reserved_checkout_session_id = checkout.id
-    create_gallery_order(session, order_number=order_number, item=item, customer_email=customer_email, checkout_session_id=checkout.id, applied_review_discount_cents=0)
+    create_gallery_order(session, order_number=order_number, item=item, customer_email=customer_email, checkout_session_id=checkout.id, applied_review_discount_cents=0, amount_cents=checkout_amount_cents)
     try:
         session.commit()
     except Exception:
@@ -336,6 +337,46 @@ def build_comment_response_for_order(comment: CommissionComment | GalleryInquiry
     return CommissionCommentResponse(id=comment.id, author_role=comment_role_name(comment), body=comment.body, email_sent_at=comment.email_sent_at, email_error=comment.email_error, created_at=comment.created_at, updated_at=comment.updated_at)
 
 
+def load_quote_items(session: Session, order_number: str) -> list[QuoteItemResponse]:
+    items = read_all(session, OrderQuoteItem, "select * from order_quote_items where order_number = :order_number order by display_order asc, id asc", {"order_number": order_number})
+    return [QuoteItemResponse(id=item.id, label=item.label, amount_cents=item.amount_cents, display_order=item.display_order) for item in items]
+
+
+def parse_quote_items(payload: QuoteRequest) -> list[tuple[str, int]]:
+    if payload.items:
+        parsed_items: list[tuple[str, int]] = []
+        for item in payload.items:
+            label = item.label.strip()
+            if not label:
+                raise HTTPException(status_code=400, detail="Each quote item needs a label.")
+            try:
+                amount = Decimal(item.amount).quantize(Decimal("0.01"))
+            except InvalidOperation as exc:
+                raise HTTPException(status_code=400, detail="Quote item amounts must be valid dollar amounts.") from exc
+            if amount < 0:
+                raise HTTPException(status_code=400, detail="Quote item amounts cannot be negative.")
+            parsed_items.append((label, int(amount * 100)))
+        if sum(amount for _, amount in parsed_items) <= 0:
+            raise HTTPException(status_code=400, detail="Quote total must be greater than zero.")
+        return parsed_items
+    if payload.quote_amount is None:
+        raise HTTPException(status_code=400, detail="At least one quote item is required.")
+    try:
+        amount = Decimal(payload.quote_amount).quantize(Decimal("0.01"))
+    except InvalidOperation as exc:
+        raise HTTPException(status_code=400, detail="Quote amount must be a valid dollar amount.") from exc
+    if amount <= 0:
+        raise HTTPException(status_code=400, detail="Quote amount must be greater than zero.")
+    return [("Quote", int(amount * 100))]
+
+
+def save_quote_items(session: Session, order_number: str, items: list[tuple[str, int]]) -> int:
+    session.execute(text("delete from order_quote_items where order_number = :order_number"), {"order_number": order_number})
+    for index, (label, amount_cents) in enumerate(items):
+        session.add(OrderQuoteItem(order_number=order_number, label=label, amount_cents=amount_cents, display_order=(index + 1) * 10))
+    return sum(amount_cents for _, amount_cents in items)
+
+
 def build_order_response_for_request(session: Session, order: CommissionRequest, viewer_is_admin: bool) -> CommissionOrderResponse:
     category_ids = [order.category_id] if order.category_id else []
     categories = read_all(session, CommissionCategory, "select * from commission_categories where id in :ids", {"ids": category_ids}) if category_ids else []
@@ -355,20 +396,20 @@ def build_order_response_for_request(session: Session, order: CommissionRequest,
     for file in files:
         file_url = build_presigned_s3_url(file.s3_key)
         response_files.append(CommissionFileResponse(id=file.id, file_name=file.file_name, file_url=file_url, content_type=file.content_type, size_bytes=file.size_bytes, created_at=file.created_at))
-    return CommissionOrderResponse(order_kind="commission", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone=order.customer_phone, gallery_item_id=None, category_name=category_name, category_id=order.category_id, custom_category_name=order.custom_category_name, instructions=order.instructions, medium=order.medium, size=order.size, status=status_name(order), quote_amount_cents=order.quote_amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=None, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=review_discount_available)
+    return CommissionOrderResponse(order_kind="commission", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone=order.customer_phone, gallery_item_id=None, category_name=category_name, category_id=order.category_id, custom_category_name=order.custom_category_name, instructions=order.instructions, medium=order.medium, size=order.size, status=status_name(order), quote_amount_cents=order.quote_amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=None, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=review_discount_available)
 
 
 def build_gallery_order_response(session: Session, order: GalleryOrder, viewer_is_admin: bool) -> CommissionOrderResponse:
     item = read_one(session, GalleryItem, "select * from gallery_items where id = :id", {"id": order.gallery_item_id}) if order.gallery_item_id else None
     image_url = build_presigned_s3_url(item.s3_key if item else None, order.item_image_url)
-    status = order.status.name if order.status else (STATUS_IN_PROGRESS if order.is_paid else STATUS_PAYMENT)
+    status = order.status.name if order.status else (STATUS_ORDERED if order.is_paid else STATUS_PAYMENT)
     response_files = [CommissionFileResponse(id=order.id, file_name=order.item_title, file_url=image_url, content_type="image/*", size_bytes=0, created_at=order.created_at)] if image_url else []
     comments = load_gallery_order_comments(session, order.id)
     review = get_review_for_order(session, order.order_number)
     can_leave_review = (not viewer_is_admin) and order.is_paid and status == STATUS_DELIVERED and review is None
     discount_eligible = can_leave_review and review_discount_eligible(session, order.customer_email)
     payable_amount_cents = max(order.amount_cents - order.applied_review_discount_cents, 0)
-    return CommissionOrderResponse(order_kind="gallery", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone="", gallery_item_id=order.gallery_item_id, category_name=order.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=status, quote_amount_cents=order.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=image_url, shipping_name=order.shipping_name, shipping_line1=order.shipping_line1, shipping_line2=order.shipping_line2, shipping_city=order.shipping_city, shipping_state=order.shipping_state, shipping_postal_code=order.shipping_postal_code, shipping_country=order.shipping_country, payment_pending=not order.is_paid, customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=False)
+    return CommissionOrderResponse(order_kind="gallery", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone="", gallery_item_id=order.gallery_item_id, category_name=order.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=status, quote_amount_cents=order.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=image_url, shipping_name=order.shipping_name, shipping_line1=order.shipping_line1, shipping_line2=order.shipping_line2, shipping_city=order.shipping_city, shipping_state=order.shipping_state, shipping_postal_code=order.shipping_postal_code, shipping_country=order.shipping_country, payment_pending=not order.is_paid, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=False)
 
 
 def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, viewer_is_admin: bool) -> CommissionOrderResponse:
@@ -377,7 +418,7 @@ def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, vi
     comments = load_gallery_inquiry_comments(session, inquiry.id)
     response_files = [CommissionFileResponse(id=inquiry.id, file_name=inquiry.item_title, file_url=image_url, content_type="image/*", size_bytes=0, created_at=inquiry.created_at)] if image_url else []
     payable_amount_cents = inquiry.amount_cents
-    return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=STATUS_SUBMITTED, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, customer_confirmed_at=None, created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
+    return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=inquiry.status.name if inquiry.status else STATUS_INQUIRY, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=None, quote_items=load_quote_items(session, inquiry.order_number), customer_confirmed_at=None, created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
 
 
 def send_order_status_email(recipient: str, order_number: str, status: str, review_discount_offer: bool = False) -> None:
@@ -623,10 +664,10 @@ def list_admin_orders(page: int = Query(default=1, ge=1), page_size: int = Query
             CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="commission", customer_name=order.customer_name, customer_email=order.customer_email, category_name=category_by_id[order.category_id].name if order.category_id and order.category_id in category_by_id else order.custom_category_name or "Custom", status=status_name(order), amount_cents=order.quote_amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in commission_orders
         ] + [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else (STATUS_IN_PROGRESS if order.is_paid else STATUS_PAYMENT), amount_cents=order.amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else (STATUS_ORDERED if order.is_paid else STATUS_PAYMENT), amount_cents=order.amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in gallery_orders
         ] + [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery_inquiry", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=STATUS_SUBMITTED, amount_cents=order.amount_cents, customer_confirmed_at=None, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery_inquiry", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else STATUS_INQUIRY, amount_cents=order.amount_cents, customer_confirmed_at=None, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in gallery_inquiries
         ]
         summaries.sort(key=lambda order: (order.created_at, order.order_number), reverse=True)
@@ -841,7 +882,7 @@ def create_gallery_inquiry(item_id: int, payload: GalleryInquiryRequest) -> Comm
         if not customer_email or not body:
             raise HTTPException(status_code=400, detail="Email and question message are required.")
         order_number = generate_order_number(session)
-        inquiry = GalleryInquiry(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=item.price_cents, customer_name="Customer", customer_email=customer_email)
+        inquiry = GalleryInquiry(order_number=order_number, gallery_item_id=item.id, item_title=item.title, item_image_url=item.image_url, amount_cents=item.price_cents, status_id=get_status_by_name(session, STATUS_INQUIRY).id, customer_name="Customer", customer_email=customer_email)
         session.add(inquiry)
         session.commit()
         refresh(session, inquiry)
@@ -874,7 +915,7 @@ def create_gallery_inquiry_checkout(order_number: str) -> dict[str, str]:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
         item = get_gallery_item_for_checkout(session, inquiry.gallery_item_id)
         purchase_order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number})
+        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number})
         return {"url": checkout.url}
 
 
@@ -1008,21 +1049,26 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
 def set_order_quote(order_number: str, payload: QuoteRequest, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
     with SessionLocal() as session:
         get_current_admin_user(session, authorization)
-        order = get_order_or_404(session, order_number)
-        if status_name(order) not in {STATUS_SUBMITTED, LEGACY_STATUS_SUBMITTED}:
-            raise HTTPException(status_code=400, detail="Only submitted orders can be quoted.")
-        try:
-            amount = Decimal(payload.quote_amount).quantize(Decimal("0.01"))
-        except InvalidOperation as exc:
-            raise HTTPException(status_code=400, detail="Quote amount must be a valid dollar amount.") from exc
-        if amount <= 0:
-            raise HTTPException(status_code=400, detail="Quote amount must be greater than zero.")
-        order.quote_amount_cents = int(amount * 100)
-        order.status_id = get_status_by_name(session, STATUS_PAYMENT).id
+        items = parse_quote_items(payload)
+        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
+        if order:
+            if status_name(order) not in {STATUS_SUBMITTED, LEGACY_STATUS_SUBMITTED}:
+                raise HTTPException(status_code=400, detail="Only submitted orders can be quoted.")
+            order.quote_amount_cents = save_quote_items(session, order.order_number, items)
+            order.status_id = get_status_by_name(session, STATUS_PAYMENT).id
+            session.commit()
+            refresh(session, order)
+            send_order_status_email(order.customer_email, order.order_number, STATUS_PAYMENT)
+            return build_order_response_for_request(session, order, viewer_is_admin=True)
+        inquiry = get_gallery_inquiry_or_404(session, order_number)
+        if (inquiry.status.name if inquiry.status else STATUS_INQUIRY) != STATUS_INQUIRY:
+            raise HTTPException(status_code=400, detail="Only open inquiries can be quoted.")
+        if load_quote_items(session, inquiry.order_number):
+            raise HTTPException(status_code=400, detail="This quote has already been finalized.")
+        inquiry.amount_cents = save_quote_items(session, inquiry.order_number, items)
         session.commit()
-        refresh(session, order)
-        send_order_status_email(order.customer_email, order.order_number, STATUS_PAYMENT)
-        return build_order_response_for_request(session, order, viewer_is_admin=True)
+        refresh(session, inquiry)
+        return build_gallery_inquiry_response(session, inquiry, viewer_is_admin=True)
 
 
 @router.post("/admin/orders/{order_number}/status", response_model=CommissionOrderResponse)
@@ -1038,6 +1084,10 @@ def update_order_status(order_number: str, payload: StatusUpdateRequest, authori
             expected_status = {STATUS_IN_PROGRESS: STATUS_SHIPPED, STATUS_SHIPPED: STATUS_DELIVERED, LEGACY_STATUS_IN_PROGRESS: STATUS_SHIPPED, LEGACY_STATUS_SHIPPED: STATUS_DELIVERED}.get(current_status)
             if payload.status != expected_status:
                 raise HTTPException(status_code=400, detail="Order status can only advance after payment and in sequence.")
+            if payload.status == STATUS_SHIPPED:
+                order.tracking_link = (payload.tracking_link or "").strip() or None
+                if not order.tracking_link:
+                    raise HTTPException(status_code=400, detail="A tracking link is required before shipping.")
             order.status_id = get_status_by_name(session, payload.status).id
             session.commit()
             refresh(session, order)
@@ -1049,9 +1099,13 @@ def update_order_status(order_number: str, payload: StatusUpdateRequest, authori
         if not gallery_order.is_paid:
             raise HTTPException(status_code=400, detail="Gallery payment is still processing.")
         current_status = gallery_order.status.name if gallery_order.status else ""
-        expected_status = {STATUS_IN_PROGRESS: STATUS_SHIPPED, STATUS_SHIPPED: STATUS_DELIVERED, LEGACY_STATUS_IN_PROGRESS: STATUS_SHIPPED, LEGACY_STATUS_SHIPPED: STATUS_DELIVERED}.get(current_status)
+        expected_status = {STATUS_ORDERED: STATUS_SHIPPED, STATUS_IN_PROGRESS: STATUS_SHIPPED, STATUS_SHIPPED: STATUS_DELIVERED, LEGACY_STATUS_IN_PROGRESS: STATUS_SHIPPED, LEGACY_STATUS_SHIPPED: STATUS_SHIPPED}.get(current_status)
         if payload.status != expected_status:
             raise HTTPException(status_code=400, detail="Order status can only advance after payment and in sequence.")
+        if payload.status == STATUS_SHIPPED:
+            gallery_order.tracking_link = (payload.tracking_link or "").strip() or None
+            if not gallery_order.tracking_link:
+                raise HTTPException(status_code=400, detail="A tracking link is required before shipping.")
         gallery_order.status_id = get_status_by_name(session, payload.status).id
         session.commit()
         refresh(session, gallery_order)

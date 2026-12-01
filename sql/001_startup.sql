@@ -173,14 +173,93 @@ VALUES
     ('Payment'),
     ('In Progress'),
     ('Shipped'),
-    ('Delivered')
+    ('Delivered'),
+    ('Inquiry'),
+    ('Ordered')
 ON CONFLICT (name) DO NOTHING;
+
+UPDATE commission_requests
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Submitted')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'submitted');
+
+UPDATE commission_requests
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Payment')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'quoted');
+
+UPDATE commission_requests
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'In Progress')
+WHERE status_id IN (
+    (SELECT id FROM commission_statuses WHERE name = 'accepted'),
+    (SELECT id FROM commission_statuses WHERE name = 'in_progress')
+);
+
+UPDATE commission_requests
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Shipped')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'shipped');
+
+UPDATE commission_requests
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Delivered')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'delivered');
+
+UPDATE gallery_orders
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Payment')
+WHERE status_id IN (
+    (SELECT id FROM commission_statuses WHERE name = 'submitted'),
+    (SELECT id FROM commission_statuses WHERE name = 'quoted')
+);
+
+UPDATE gallery_orders
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Ordered')
+WHERE status_id IN (
+    (SELECT id FROM commission_statuses WHERE name = 'accepted'),
+    (SELECT id FROM commission_statuses WHERE name = 'in_progress')
+);
+
+UPDATE gallery_orders
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Shipped')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'shipped');
+
+UPDATE gallery_orders
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Delivered')
+WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'delivered');
 
 ALTER TABLE commission_requests
     ADD COLUMN IF NOT EXISTS customer_confirmed_at TIMESTAMPTZ;
 
+ALTER TABLE commission_requests
+    ADD COLUMN IF NOT EXISTS tracking_link VARCHAR(2048);
+
 ALTER TABLE gallery_orders
     ADD COLUMN IF NOT EXISTS customer_confirmed_at TIMESTAMPTZ;
+
+ALTER TABLE gallery_orders
+    ADD COLUMN IF NOT EXISTS tracking_link VARCHAR(2048);
+
+ALTER TABLE gallery_inquiries
+    ADD COLUMN IF NOT EXISTS status_id INTEGER REFERENCES commission_statuses (id);
+
+UPDATE gallery_inquiries
+SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Inquiry')
+WHERE status_id IS NULL;
+
+ALTER TABLE gallery_inquiries
+    ALTER COLUMN status_id SET NOT NULL;
+
+DELETE FROM commission_statuses
+WHERE name IN ('submitted', 'quoted', 'accepted', 'in_progress', 'shipped', 'delivered')
+  AND id NOT IN (SELECT status_id FROM commission_requests WHERE status_id IS NOT NULL)
+  AND id NOT IN (SELECT status_id FROM gallery_orders WHERE status_id IS NOT NULL)
+  AND id NOT IN (SELECT status_id FROM gallery_inquiries WHERE status_id IS NOT NULL);
+
+CREATE TABLE IF NOT EXISTS order_quote_items (
+    id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+    order_number VARCHAR(6) NOT NULL,
+    label VARCHAR(255) NOT NULL,
+    amount_cents INTEGER NOT NULL,
+    display_order INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 ALTER TABLE gallery_orders
     ADD COLUMN IF NOT EXISTS applied_review_discount_cents INTEGER NOT NULL DEFAULT 0;
@@ -242,6 +321,8 @@ CREATE INDEX IF NOT EXISTS ix_gallery_orders_stripe_checkout_session_id ON galle
 CREATE INDEX IF NOT EXISTS ix_gallery_inquiries_order_number ON gallery_inquiries (order_number);
 CREATE INDEX IF NOT EXISTS ix_gallery_inquiries_gallery_item_id ON gallery_inquiries (gallery_item_id);
 CREATE INDEX IF NOT EXISTS ix_gallery_inquiries_customer_email ON gallery_inquiries (customer_email);
+CREATE INDEX IF NOT EXISTS ix_gallery_inquiries_status_id ON gallery_inquiries (status_id);
+CREATE INDEX IF NOT EXISTS ix_order_quote_items_order_number ON order_quote_items (order_number);
 CREATE INDEX IF NOT EXISTS ix_commission_categories_is_archived ON commission_categories (is_archived);
 CREATE INDEX IF NOT EXISTS ix_commission_requests_order_number ON commission_requests (order_number);
 CREATE INDEX IF NOT EXISTS ix_commission_requests_customer_email ON commission_requests (customer_email);

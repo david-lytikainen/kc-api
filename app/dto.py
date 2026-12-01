@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, EmailStr
+from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
 
 def to_camel(value: str) -> str:
@@ -119,12 +119,19 @@ class ReviewResponse(DtoModel):
     updated_at: datetime
 
 
+class QuoteItemRequest(DtoModel):
+    label: str
+    amount: str
+
+
 class QuoteRequest(DtoModel):
-    quote_amount: str
+    quote_amount: str | None = None
+    items: list[QuoteItemRequest] = Field(default_factory=list)
 
 
 class StatusUpdateRequest(DtoModel):
     status: str
+    tracking_link: str | None = None
 
 
 class CheckoutConfirmRequest(DtoModel):
@@ -150,6 +157,13 @@ class PaginatedOrdersResponse(DtoModel):
     page: int
     page_size: int
     total: int
+
+
+class QuoteItemResponse(DtoModel):
+    id: int
+    label: str
+    amount_cents: int
+    display_order: int
 
 
 class CommissionOrderResponse(DtoModel):
@@ -178,6 +192,8 @@ class CommissionOrderResponse(DtoModel):
     shipping_postal_code: str | None
     shipping_country: str | None
     payment_pending: bool
+    tracking_link: str | None
+    quote_items: list[QuoteItemResponse]
     customer_confirmed_at: datetime | None
     created_at: datetime
     updated_at: datetime

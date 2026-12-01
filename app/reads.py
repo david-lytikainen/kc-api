@@ -1,7 +1,7 @@
 from sqlalchemy import bindparam, inspect, select, text
 from sqlalchemy.orm.attributes import set_committed_value
 
-from app.models import CommissionComment, CommissionRequest, CommissionStatusType, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, Role
+from app.models import CommissionComment, CommissionRequest, CommissionStatusType, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, Role
 
 
 def read_all(session, model, sql, parameters=None, *, populate_existing=False):
@@ -16,7 +16,7 @@ def read_all(session, model, sql, parameters=None, *, populate_existing=False):
     rows = session.scalars(statement, parameters or {}).all()
     for row in rows:
         unloaded = inspect(row).unloaded
-        if isinstance(row, (CommissionRequest, GalleryOrder)) and (populate_existing or "status" in unloaded):
+        if isinstance(row, (CommissionRequest, GalleryOrder, GalleryInquiry)) and (populate_existing or "status" in unloaded):
             status = read_one(session, CommissionStatusType, "select * from commission_statuses where id = :id", {"id": row.status_id}) if row.status_id else None
             set_committed_value(row, "status", status)
         elif isinstance(row, (CommissionComment, GalleryInquiryComment, GalleryOrderComment)) and (populate_existing or "author_role" in unloaded):
