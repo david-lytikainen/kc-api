@@ -195,6 +195,13 @@ def review_discount_eligible(session: Session, customer_email: str, existing_rev
     return not prior_reviews
 
 
+def available_review_promotion_code(session: Session, customer_email: str) -> str | None:
+    if not customer_email:
+        return None
+    review = read_one(session, CustomerReview, "select * from customer_reviews where customer_email = :customer_email and discount_awarded = true and discount_redeemed_at is null and stripe_promotion_code_id is not null order by created_at asc limit 1", {"customer_email": normalize_customer_email(customer_email)})
+    return review.stripe_promotion_code_id if review else None
+
+
 def checkout_promotion_code_id(checkout_session: dict) -> str | None:
     discounts = checkout_session.get("total_details", {}).get("breakdown", {}).get("discounts", [])
     for entry in discounts:
@@ -221,16 +228,18 @@ def mark_review_discount_redeemed(session: Session, promotion_code_id: str | Non
     return True
 
 
-def create_checkout_session(*, success_url: str, cancel_url: str, customer_email: str | None, amount_cents: int, product_name: str, metadata: dict[str, str], collect_shipping: bool = False) -> stripe.checkout.Session:
+def create_checkout_session(*, success_url: str, cancel_url: str, customer_email: str | None, amount_cents: int, product_name: str, metadata: dict[str, str], collect_shipping: bool = False, promotion_code_id: str | None = None) -> stripe.checkout.Session:
     checkout_payload: dict[str, object] = {
         "mode": "payment",
         "success_url": success_url,
         "cancel_url": cancel_url,
         "payment_method_types": ["card"],
-        "allow_promotion_codes": True,
+        "allow_promotion_codes": not promotion_code_id,
         "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": amount_cents, "product_data": {"name": product_name}}}],
         "metadata": metadata,
     }
+    if promotion_code_id:
+        checkout_payload["discounts"] = [{"promotion_code": promotion_code_id}]
     if collect_shipping:
         checkout_payload["billing_address_collection"] = "required"
         checkout_payload["shipping_address_collection"] = {"allowed_countries": GALLERY_SHIPPING_COUNTRIES}
@@ -389,7 +398,7 @@ def build_order_response_for_request(session: Session, order: CommissionRequest,
     can_leave_review = (not viewer_is_admin) and status_name(order) == STATUS_DELIVERED and review is None
     discount_eligible = can_leave_review and review_discount_eligible(session, order.customer_email)
     payable_amount_cents = order.quote_amount_cents
-    review_discount_available = False
+    review_discount_available = not viewer_is_admin and status_name(order) in {STATUS_PAYMENT, LEGACY_STATUS_QUOTED} and bool(available_review_promotion_code(session, order.customer_email))
     if order.quote_amount_cents is not None:
         if order.applied_review_discount_cents:
             payable_amount_cents = max(order.quote_amount_cents - order.applied_review_discount_cents, 0)
@@ -867,6 +876,7 @@ def create_order_checkout(order_number: str) -> dict[str, str]:
             amount_cents=order.quote_amount_cents,
             product_name=f"Commission {order.order_number}",
             metadata={"order_number": order.order_number, "order_kind": "commission"},
+            promotion_code_id=available_review_promotion_code(session, order.customer_email),
         )
         return {"url": checkout.url}
 
