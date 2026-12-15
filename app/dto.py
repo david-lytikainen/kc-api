@@ -119,6 +119,29 @@ class ReviewResponse(DtoModel):
     updated_at: datetime
 
 
+class AdminReviewResponse(DtoModel):
+    id: int
+    order_number: str
+    order_kind: str
+    customer_email: str
+    rating: int
+    body: str
+    discount_awarded: bool
+    discount_code: str | None
+    stripe_promotion_code_id: str | None
+    discount_redeemed_order_number: str | None
+    discount_redeemed_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class PaginatedReviewsResponse(DtoModel):
+    items: list[AdminReviewResponse]
+    page: int
+    page_size: int
+    total: int
+
+
 class QuoteItemRequest(DtoModel):
     label: str
     amount: str

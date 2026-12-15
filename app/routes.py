@@ -16,7 +16,7 @@ import stripe
 from app.config import ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD, AWS_REGION, JWT_SECRET, MAIL_PASSWORD, MAIL_PORT, MAIL_SERVER, MAIL_USERNAME, PUBLIC_APP_BASE_URL, S3_BUCKET, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, SessionLocal
 from app.image_uploads import prepare_image_upload
 from app.reads import read_all, read_one, refresh
-from app.dto import AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, QuoteRequest, QuoteItemResponse, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
+from app.dto import AdminReviewResponse, AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, PaginatedReviewsResponse, QuoteRequest, QuoteItemResponse, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
 from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_INQUIRY, STATUS_ORDERED, STATUS_PAYMENT, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, OrderQuoteItem, Role
 
 
@@ -761,6 +761,16 @@ def list_admin_orders(page: int = Query(default=1, ge=1), page_size: int = Query
         start = (page - 1) * page_size
         end = start + page_size
         return PaginatedOrdersResponse(items=summaries[start:end], page=page, page_size=page_size, total=total)
+
+
+@router.get("/admin/reviews", response_model=PaginatedReviewsResponse)
+def list_admin_reviews(page: int = Query(default=1, ge=1), page_size: int = Query(default=10, ge=1, le=50), authorization: str | None = Header(default=None)) -> PaginatedReviewsResponse:
+    with SessionLocal() as session:
+        get_current_admin_user(session, authorization)
+        total = session.execute(text("select count(*) from customer_reviews")).scalar_one()
+        reviews = read_all(session, CustomerReview, "select * from customer_reviews order by created_at desc, id desc limit :limit offset :offset", {"limit": page_size, "offset": (page - 1) * page_size})
+        items = [AdminReviewResponse(id=review.id, order_number=review.order_number, order_kind=review.order_kind, customer_email=review.customer_email, rating=review.rating, body=review.body, discount_awarded=review.discount_awarded, discount_code=review.discount_code, stripe_promotion_code_id=review.stripe_promotion_code_id, discount_redeemed_order_number=review.discount_redeemed_order_number, discount_redeemed_at=review.discount_redeemed_at, created_at=review.created_at, updated_at=review.updated_at) for review in reviews]
+        return PaginatedReviewsResponse(items=items, page=page, page_size=page_size, total=total)
 
 
 @router.post("/commissions", response_model=CommissionOrderResponse)
