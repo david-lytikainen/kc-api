@@ -333,9 +333,9 @@ def get_gallery_item_for_checkout(session: Session, item_id: int) -> GalleryItem
     return item
 
 
-def begin_gallery_checkout(session: Session, *, item: GalleryItem, order_number: str, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str], amount_cents: int | None = None) -> stripe.checkout.Session:
+def begin_gallery_checkout(session: Session, *, item: GalleryItem, order_number: str, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str], amount_cents: int | None = None, promotion_code_id: str | None = None) -> stripe.checkout.Session:
     checkout_amount_cents = amount_cents if amount_cents is not None else item.price_cents
-    checkout = create_checkout_session(success_url=success_url, cancel_url=cancel_url, customer_email=customer_email or None, amount_cents=checkout_amount_cents, product_name=item.title, metadata=metadata, collect_shipping=True)
+    checkout = create_checkout_session(success_url=success_url, cancel_url=cancel_url, customer_email=customer_email or None, amount_cents=checkout_amount_cents, product_name=item.title, metadata=metadata, collect_shipping=True, promotion_code_id=promotion_code_id)
     item.reservation_expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     item.reserved_checkout_session_id = checkout.id
     create_gallery_order(session, order_number=order_number, item=item, customer_email=customer_email, checkout_session_id=checkout.id, applied_review_discount_cents=0, amount_cents=checkout_amount_cents)
@@ -1019,7 +1019,7 @@ def create_gallery_inquiry_checkout(order_number: str) -> dict[str, str]:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
         item = get_gallery_item_for_checkout(session, inquiry.gallery_item_id)
         purchase_order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number})
+        checkout = begin_gallery_checkout(session, item=item, order_number=purchase_order_number, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number}, promotion_code_id=available_review_promotion_code(session, inquiry.customer_email))
         return {"url": checkout.url}
 
 
