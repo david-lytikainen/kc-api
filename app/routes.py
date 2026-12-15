@@ -5,6 +5,7 @@ import hmac
 from pathlib import Path
 import secrets
 import smtplib
+from string import ascii_uppercase
 
 import boto3
 from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, Query, Request, UploadFile
@@ -275,16 +276,34 @@ def create_checkout_session(*, success_url: str, cancel_url: str, customer_email
     return stripe.checkout.Session.create(**checkout_payload)
 
 
-def create_review_reward(review: CustomerReview) -> None:
-    coupon = stripe.Coupon.create(percent_off=10, duration="once", max_redemptions=1, name="10% review reward")
-    promotion_code = stripe.PromotionCode.create(
-        coupon=coupon.id,
-        code=f"KYRA{secrets.token_hex(5).upper()}",
-        max_redemptions=1,
-        metadata={"review_id": str(review.id), "order_number": review.order_number},
-    )
-    review.discount_code = promotion_code.code
-    review.stripe_promotion_code_id = promotion_code.id
+def create_review_reward(session: Session, review: CustomerReview) -> None:
+    coupon = None
+    for _ in range(10):
+        code = "".join(secrets.choice(ascii_uppercase) for _ in range(5))
+        if code.startswith("KYRA"):
+            continue
+        existing = session.scalar(text("select id from customer_reviews where discount_code = :code"), {"code": code})
+        if existing is not None:
+            continue
+        if coupon is None:
+            coupon = stripe.Coupon.create(percent_off=10, duration="once", max_redemptions=1, name="10% review reward")
+        try:
+            promotion_code = stripe.PromotionCode.create(
+                coupon=coupon.id,
+                code=code,
+                max_redemptions=1,
+                metadata={"review_id": str(review.id), "order_number": review.order_number},
+            )
+        except stripe.InvalidRequestError as exc:
+            if exc.code == "resource_already_exists" and exc.param in (None, "code"):
+                continue
+            if exc.param == "code" and stripe.PromotionCode.list(code=code, active=True, limit=1).data:
+                continue
+            raise
+        review.discount_code = promotion_code.code
+        review.stripe_promotion_code_id = promotion_code.id
+        return
+    raise HTTPException(status_code=503, detail="Unable to generate a unique review reward code. Please try again.")
 
 
 def create_gallery_order(session: Session, *, order_number: str, item: GalleryItem, customer_email: str, checkout_session_id: str, applied_review_discount_cents: int, amount_cents: int | None = None) -> None:
@@ -348,6 +367,13 @@ def begin_gallery_checkout(session: Session, *, item: GalleryItem, order_number:
         except Exception:
             pass
         raise
+    send_admin_submission_email(
+        order_number,
+        submission_type="gallery order",
+        item_name=item.title,
+        customer=customer_email,
+        status="Awaiting payment",
+    )
     return checkout
 
 
@@ -449,6 +475,26 @@ def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, vi
     response_files = [CommissionFileResponse(id=inquiry.id, file_name=inquiry.item_title, file_url=image_url, content_type="image/*", size_bytes=0, created_at=inquiry.created_at)] if image_url else []
     payable_amount_cents = inquiry.amount_cents
     return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=inquiry.status.name if inquiry.status else STATUS_INQUIRY, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=None, quote_items=load_quote_items(session, inquiry.order_number), customer_confirmed_at=None, created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
+
+
+def send_admin_submission_email(order_number: str, *, submission_type: str, item_name: str, customer: str, status: str) -> None:
+    if not ADMIN_EMAIL:
+        return
+
+    link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}"
+    send_plain_email(
+        ADMIN_EMAIL,
+        f"New {submission_type} {order_number}",
+        render_email_template(
+            "order_submitted_admin.txt",
+            submission_type=submission_type,
+            item_name=item_name,
+            customer=customer or "Contact details pending",
+            status=status,
+            order_number=order_number,
+            link=link,
+        ),
+    )
 
 
 def send_admin_payment_email(customer_name: str, order_kind: str, order_number: str) -> None:
@@ -774,7 +820,7 @@ def list_admin_reviews(page: int = Query(default=1, ge=1), page_size: int = Quer
 
 
 @router.post("/commissions", response_model=CommissionOrderResponse)
-async def create_commission_request(customer_name: str = Form(...), customer_email: str = Form(...), customer_phone: str = Form(...), category_id: int | None = Form(default=None), custom_category_name: str = Form(default=""), instructions: str = Form(...), medium: str = Form(...), size: str = Form(...), files: list[UploadFile] | None = File(default=None)) -> CommissionOrderResponse:
+async def create_commission_request(customer_name: str = Form(...), customer_email: str = Form(...), customer_phone: str = Form(...), category_id: int | None = Form(default=None), custom_category_name: str = Form(default=""), instructions: str = Form(...), medium: str = Form(default=""), size: str = Form(...), files: list[UploadFile] | None = File(default=None)) -> CommissionOrderResponse:
     with SessionLocal() as session:
         submitted_status = get_status_by_name(session, STATUS_SUBMITTED)
         order_number = generate_order_number(session)
@@ -784,8 +830,8 @@ async def create_commission_request(customer_name: str = Form(...), customer_ema
         instructions_value = instructions.strip()
         medium_value = medium.strip()
         size_value = size.strip()
-        if not customer_name_value or not customer_email_value or not customer_phone_value or not instructions_value or not medium_value or not size_value:
-            raise HTTPException(status_code=400, detail="Name, email, phone, service, instructions, medium, and size are required.")
+        if not customer_name_value or not customer_email_value or not customer_phone_value or not instructions_value or not size_value:
+            raise HTTPException(status_code=400, detail="Name, email, phone, instructions, and size are required.")
         selected_category: CommissionCategory | None = None
         custom_category = custom_category_name.strip() or None
         if category_id:
@@ -817,24 +863,53 @@ async def create_commission_request(customer_name: str = Form(...), customer_ema
             session.commit()
         link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order.order_number}"
         send_plain_email(order.customer_email, f"Your commission request {order.order_number}", render_email_template("commission_submission.txt", order_number=order.order_number, link=link))
+        send_admin_submission_email(
+            order.order_number,
+            submission_type="commission request",
+            item_name=selected_category.name if selected_category else custom_category or "Custom",
+            customer=f"{order.customer_name} ({order.customer_email})",
+            status=STATUS_SUBMITTED,
+        )
         return build_order_response_for_request(session, order, viewer_is_admin=False)
+
+
+def get_order_record(session: Session, order_number: str) -> CommissionRequest | GalleryOrder | GalleryInquiry:
+    order_number = normalize_order_number(order_number)
+    order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
+    if order:
+        return order
+    gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
+    if gallery_order:
+        return gallery_order
+    gallery_inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
+    if gallery_inquiry:
+        return gallery_inquiry
+    raise HTTPException(status_code=404, detail="Order not found.")
 
 
 @router.get("/orders/{order_number}", response_model=CommissionOrderResponse)
 def get_order(order_number: str, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
-    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         admin_user = try_get_current_admin_user(session, authorization)
-        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
-        if order:
+        order = get_order_record(session, order_number)
+        if isinstance(order, CommissionRequest):
             return build_order_response_for_request(session, order, viewer_is_admin=bool(admin_user))
-        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
-        if gallery_order:
-            return build_gallery_order_response(session, gallery_order, viewer_is_admin=bool(admin_user))
-        gallery_inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
-        if gallery_inquiry:
-            return build_gallery_inquiry_response(session, gallery_inquiry, viewer_is_admin=bool(admin_user))
-        raise HTTPException(status_code=404, detail="Order not found.")
+        if isinstance(order, GalleryOrder):
+            return build_gallery_order_response(session, order, viewer_is_admin=bool(admin_user))
+        return build_gallery_inquiry_response(session, order, viewer_is_admin=bool(admin_user))
+
+
+@router.get("/orders/{order_number}/comments", response_model=list[CommissionCommentResponse])
+def list_order_comments(order_number: str) -> list[CommissionCommentResponse]:
+    with SessionLocal() as session:
+        order = get_order_record(session, order_number)
+        if isinstance(order, CommissionRequest):
+            comments = load_order_comments(session, order.id)
+        elif isinstance(order, GalleryOrder):
+            comments = load_gallery_order_comments(session, order.id)
+        else:
+            comments = load_gallery_inquiry_comments(session, order.id)
+        return [build_comment_response_for_order(comment) for comment in comments]
 
 
 @router.post("/orders/{order_number}/comments", response_model=CommissionCommentResponse)
@@ -995,6 +1070,13 @@ def create_gallery_inquiry(item_id: int, payload: GalleryInquiryRequest) -> Comm
         session.add(comment)
         session.commit()
         refresh(session, inquiry)
+        send_admin_submission_email(
+            inquiry.order_number,
+            submission_type="gallery inquiry",
+            item_name=inquiry.item_title,
+            customer=inquiry.customer_email,
+            status=STATUS_INQUIRY,
+        )
         return build_gallery_inquiry_response(session, inquiry, viewer_is_admin=False)
 
 
@@ -1097,7 +1179,7 @@ def submit_order_review(order_number: str, payload: ReviewRequest) -> Commission
         if discount_awarded:
             if not STRIPE_SECRET_KEY:
                 raise HTTPException(status_code=400, detail="Stripe is not configured.")
-            create_review_reward(review)
+            create_review_reward(session, review)
         session.commit()
         refresh(session, review)
         if order_kind == "commission":
