@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
-from sqlalchemy import text
+from sqlalchemy import Column, inspect, literal, text
+from sqlalchemy.schema import CreateColumn, CreateIndex
 
 from app.config import CORS_ORIGIN_LIST, SessionLocal, engine
 from app.models import Base, COMMISSION_STATUS_NAMES, ROLE_NAMES, CommissionStatusType, Role
@@ -55,29 +56,63 @@ def sync_bootstrap_lookup_tables() -> None:
         session.commit()
 
 
-def sync_gallery_reservation_columns() -> None:
+def sync_schema() -> None:
     with engine.begin() as connection:
-        connection.execute(text("alter table gallery_items add column if not exists reservation_expires_at timestamptz"))
-        connection.execute(text("alter table gallery_items add column if not exists reserved_checkout_session_id varchar(255)"))
-        connection.execute(text("create index if not exists ix_gallery_items_reservation_expires_at on gallery_items (reservation_expires_at)"))
+        if connection.dialect.name == "postgresql":
+            # Serialize schema changes when multiple API workers start together.
+            connection.execute(text("select pg_advisory_xact_lock(1073949075)"))
+        elif connection.dialect.name == "sqlite":
+            # Start the SQLite transaction before issuing DDL.
+            connection.exec_driver_sql("begin")
 
+        Base.metadata.create_all(bind=connection)
+        schema = inspect(connection)
+        names = connection.dialect.identifier_preparer
 
-def sync_order_wizard_columns() -> None:
-    with engine.begin() as connection:
-        connection.execute(text("alter table commission_requests add column if not exists tracking_link varchar(2048)"))
-        connection.execute(text("alter table gallery_orders add column if not exists tracking_link varchar(2048)"))
-        connection.execute(text("alter table gallery_inquiries add column if not exists status_id integer"))
-        connection.execute(text("create table if not exists order_quote_items (id integer primary key generated always as identity, order_number varchar(6) not null, label varchar(255) not null, amount_cents integer not null, display_order integer not null default 0, created_at timestamptz not null default now(), updated_at timestamptz not null default now())"))
-        connection.execute(text("update gallery_inquiries set status_id = (select id from commission_statuses where name = 'Inquiry') where status_id is null"))
-        connection.execute(text("create index if not exists ix_gallery_inquiries_status_id on gallery_inquiries (status_id)"))
-        connection.execute(text("create index if not exists ix_order_quote_items_order_number on order_quote_items (order_number)"))
+        for table in Base.metadata.sorted_tables:
+            table_name = names.format_table(table)
+            existing = {column["name"] for column in schema.get_columns(table.name, schema=table.schema)}
+            added = set()
+
+            for column in table.columns:
+                if column.name in existing:
+                    continue
+                if column.primary_key:
+                    raise RuntimeError(f"Missing primary key {table_name}.{column.name}. Apply an explicit migration.")
+
+                # The bootstrap step assigns the Inquiry status after seeding the status table.
+                nullable = column.nullable or (table.name == "gallery_inquiries" and column.name == "status_id")
+                default = column.server_default.arg if column.server_default is not None else None
+                if default is None and column.default is not None and column.default.is_scalar:
+                    default = literal(column.default.arg, type_=column.type)
+                if not nullable and default is None:
+                    has_rows = connection.exec_driver_sql(f"select 1 from {table_name} limit 1").first()
+                    if has_rows:
+                        raise RuntimeError(f"Missing required column {table_name}.{column.name}. Apply a migration with a backfill.")
+
+                new_column = Column(column.name, column.type, nullable=nullable, server_default=default)
+                definition = str(CreateColumn(new_column).compile(dialect=connection.dialect))
+                for foreign_key in column.foreign_keys:
+                    target = foreign_key.column
+                    definition += f" references {names.format_table(target.table)} ({names.quote(target.name)})"
+
+                connection.exec_driver_sql(f"alter table {table_name} add column {definition}")
+                added.add(column.name)
+
+                if column.unique and not column.index:
+                    index_name = names.quote(f"ix_{table.name}_{column.name}")
+                    connection.exec_driver_sql(
+                        f"create unique index if not exists {index_name} on {table_name} ({names.quote(column.name)})"
+                    )
+
+            for index in table.indexes:
+                if added.intersection(column.name for column in index.columns):
+                    connection.execute(CreateIndex(index, if_not_exists=True))
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    sync_gallery_reservation_columns()
-    sync_order_wizard_columns()
+    sync_schema()
     sync_bootstrap_lookup_tables()
     yield
 

@@ -9,7 +9,7 @@ import smtplib
 import boto3
 from fastapi import APIRouter, BackgroundTasks, File, Form, Header, HTTPException, Query, Request, UploadFile
 import jwt
-from sqlalchemy import text
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 import stripe
 
@@ -170,6 +170,32 @@ def mark_gallery_order_paid(session: Session, order: GalleryOrder, checkout_sess
         order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
 
 
+def complete_gallery_payment(session: Session, order: GalleryOrder, checkout_session: dict) -> None:
+    if order.is_paid:
+        return
+
+    if order.gallery_item_id and session.get_bind().dialect.name == "postgresql":
+        # A previous checkout can be settled while its gallery item is already locked.
+        session.execute(text("select id from gallery_items where id = :id for update"), {"id": order.gallery_item_id})
+
+    result = session.execute(
+        update(GalleryOrder.__table__)
+        .where(GalleryOrder.id == order.id, GalleryOrder.is_paid.is_(False))
+        .values(is_paid=True)
+    )
+    if result.rowcount != 1:
+        refresh(session, order)
+        return
+
+    mark_gallery_order_paid(session, order, checkout_session)
+    session.commit()
+    send_admin_payment_email(order.customer_name, "gallery", order.order_number)
+    if order.customer_email:
+        link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order.order_number}"
+        send_plain_email(order.customer_email, f"Your gallery order {order.order_number}", render_email_template("gallery_order.txt", order_number=order.order_number, link=link))
+    refresh(session, order)
+
+
 def build_category_response(category: CommissionCategory) -> CategoryResponse:
     return CategoryResponse(id=category.id, name=category.name, is_archived=category.is_archived, created_at=category.created_at, updated_at=category.updated_at)
 
@@ -234,6 +260,7 @@ def create_checkout_session(*, success_url: str, cancel_url: str, customer_email
         "success_url": success_url,
         "cancel_url": cancel_url,
         "payment_method_types": ["card"],
+        "wallet_options": {"link": {"display": "never"}},
         "allow_promotion_codes": not promotion_code_id,
         "line_items": [{"quantity": 1, "price_data": {"currency": "usd", "unit_amount": amount_cents, "product_data": {"name": product_name}}}],
         "metadata": metadata,
@@ -269,13 +296,7 @@ def settle_previous_gallery_checkout(session: Session, checkout_session_id: str,
     order = read_one(session, GalleryOrder, "select * from gallery_orders where stripe_checkout_session_id = :stripe_checkout_session_id", {"stripe_checkout_session_id": checkout_session_id})
     if not order:
         raise HTTPException(status_code=503, detail="Unable to confirm the previous checkout. Please try again shortly.")
-    if not order.is_paid:
-        mark_gallery_order_paid(session, order, checkout_session)
-        session.commit()
-        refresh(session, order)
-        if order.customer_email:
-            link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order.order_number}"
-            send_plain_email(order.customer_email, f"Your gallery order {order.order_number}", render_email_template("gallery_order.txt", order_number=order.order_number, link=link))
+    complete_gallery_payment(session, order, checkout_session)
     raise HTTPException(status_code=409, detail="This artwork has just been sold. Please refresh the gallery.")
 
 
@@ -430,6 +451,24 @@ def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, vi
     return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=inquiry.status.name if inquiry.status else STATUS_INQUIRY, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=None, quote_items=load_quote_items(session, inquiry.order_number), customer_confirmed_at=None, created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
 
 
+def send_admin_payment_email(customer_name: str, order_kind: str, order_number: str) -> None:
+    if not ADMIN_EMAIL:
+        return
+
+    link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}"
+    send_plain_email(
+        ADMIN_EMAIL,
+        f"Payment received for {order_kind} order {order_number}",
+        render_email_template(
+            "order_paid_admin.txt",
+            customer_name=customer_name,
+            order_kind=order_kind,
+            order_number=order_number,
+            link=link,
+        ),
+    )
+
+
 def send_order_status_email(recipient: str, order_number: str, status: str, review_discount_offer: bool = False) -> None:
     link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}"
     if status == STATUS_DELIVERED:
@@ -478,6 +517,7 @@ def deliver_comment_email(comment_kind: str, comment_id: int, recipient: str, or
 
 
 def get_order_or_404(session: Session, order_number: str) -> CommissionRequest:
+    order_number = normalize_order_number(order_number)
     order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
     if not order:
         raise HTTPException(status_code=404, detail="Order not found.")
@@ -485,6 +525,7 @@ def get_order_or_404(session: Session, order_number: str) -> CommissionRequest:
 
 
 def get_gallery_inquiry_or_404(session: Session, order_number: str) -> GalleryInquiry:
+    order_number = normalize_order_number(order_number)
     inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
     if not inquiry:
         raise HTTPException(status_code=404, detail="Order not found.")
@@ -512,12 +553,38 @@ def get_gallery_order_comment_or_404(session: Session, order: GalleryOrder, comm
     return comment
 
 
-def mark_order_paid(session: Session, order: CommissionRequest, checkout_session_id: str) -> CommissionRequest:
-    order.status_id = get_status_by_name(session, STATUS_IN_PROGRESS).id
-    order.stripe_checkout_session_id = checkout_session_id
+def complete_commission_payment(session: Session, order: CommissionRequest, checkout_session: dict) -> None:
+    checkout_session_id = checkout_session["id"]
+    if order.stripe_checkout_session_id:
+        if order.stripe_checkout_session_id == checkout_session_id and mark_review_discount_redeemed(
+            session, checkout_promotion_code_id(checkout_session), order.order_number
+        ):
+            session.commit()
+        return
+    if status_name(order) not in {STATUS_PAYMENT, LEGACY_STATUS_QUOTED}:
+        return
+
+    result = session.execute(
+        update(CommissionRequest.__table__)
+        .where(
+            CommissionRequest.id == order.id,
+            CommissionRequest.stripe_checkout_session_id.is_(None),
+            CommissionRequest.status_id == order.status_id,
+        )
+        .values(
+            status_id=get_status_by_name(session, STATUS_IN_PROGRESS).id,
+            stripe_checkout_session_id=checkout_session_id,
+            applied_review_discount_cents=checkout_discount_cents(checkout_session),
+        )
+    )
+    if result.rowcount != 1:
+        refresh(session, order)
+        return
+
+    mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number)
     session.commit()
+    send_admin_payment_email(order.customer_name, "commission", order.order_number)
     refresh(session, order)
-    return order
 
 
 def get_reviewable_order(session: Session, order_number: str) -> tuple[CommissionRequest | GalleryOrder | None, str, str]:
@@ -536,9 +603,20 @@ def get_reviewable_order(session: Session, order_number: str) -> tuple[Commissio
     raise HTTPException(status_code=404, detail="Order not found.")
 
 
+def normalize_order_number(order_number: str) -> str:
+    # Match the SQL migration so existing order links and Stripe metadata keep working.
+    if len(order_number) == 6 and order_number.isascii() and order_number.isdigit():
+        return f"KC-{order_number.zfill(9)}"
+    return order_number
+
+
 def generate_order_number(session: Session) -> str:
     for _ in range(20):
-        candidate = str(secrets.randbelow(900000) + 100000)
+        digits = secrets.randbelow(900_000_000) + 100_000_000
+        candidate = f"KC-{digits:09d}"
+        if session.get_bind().dialect.name == "postgresql":
+            # Reserve this candidate until the order is committed across all three order tables.
+            session.execute(text("select pg_advisory_xact_lock(hashtext('kc-order-number'), :digits)"), {"digits": digits})
         existing_commission = session.scalar(text("select id from commission_requests where order_number = :order_number"), {"order_number": candidate})
         existing_gallery = session.scalar(text("select id from gallery_orders where order_number = :order_number"), {"order_number": candidate})
         existing_inquiry = session.scalar(text("select id from gallery_inquiries where order_number = :order_number"), {"order_number": candidate})
@@ -734,6 +812,7 @@ async def create_commission_request(customer_name: str = Form(...), customer_ema
 
 @router.get("/orders/{order_number}", response_model=CommissionOrderResponse)
 def get_order(order_number: str, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         admin_user = try_get_current_admin_user(session, authorization)
         order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
@@ -750,6 +829,7 @@ def get_order(order_number: str, authorization: str | None = Header(default=None
 
 @router.post("/orders/{order_number}/comments", response_model=CommissionCommentResponse)
 def create_comment(order_number: str, payload: CommissionCommentRequest, background_tasks: BackgroundTasks, authorization: str | None = Header(default=None)) -> CommissionCommentResponse:
+    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         admin_user = try_get_current_admin_user(session, authorization)
         author_role = get_role_by_name(session, ROLE_ADMIN if admin_user else ROLE_CUSTOMER)
@@ -791,6 +871,36 @@ def create_comment(order_number: str, payload: CommissionCommentRequest, backgro
         return build_comment_response_for_order(comment)
 
 
+def get_comment_and_latest_id_query(session: Session, order_number: str, comment_id: int):
+    order_number = normalize_order_number(order_number)
+    order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
+    if order:
+        comment = get_order_comment_or_404(session, order, comment_id)
+        same_thread = CommissionComment.commission_request_id == order.id
+    else:
+        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
+        if gallery_order:
+            comment = get_gallery_order_comment_or_404(session, gallery_order, comment_id)
+            same_thread = GalleryOrderComment.gallery_order_id == gallery_order.id
+        else:
+            inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
+            if not inquiry:
+                raise HTTPException(status_code=404, detail="Order not found.")
+            comment = get_gallery_inquiry_comment_or_404(session, inquiry, comment_id)
+            same_thread = GalleryInquiryComment.gallery_inquiry_id == inquiry.id
+
+    comments = type(comment).__table__
+    latest_comment_id = (
+        select(comments.c.id)
+        .where(same_thread)
+        .order_by(comments.c.created_at.desc(), comments.c.id.desc())
+        .limit(1)
+        .correlate(None)
+        .scalar_subquery()
+    )
+    return comment, latest_comment_id
+
+
 @router.patch("/orders/{order_number}/comments/{comment_id}", response_model=CommissionCommentResponse)
 def update_comment(order_number: str, comment_id: int, payload: CommissionCommentRequest, authorization: str | None = Header(default=None)) -> CommissionCommentResponse:
     with SessionLocal() as session:
@@ -799,31 +909,18 @@ def update_comment(order_number: str, comment_id: int, payload: CommissionCommen
         body = payload.body.strip()
         if not body:
             raise HTTPException(status_code=400, detail="Comment body is required.")
-        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
-        if not order:
-            gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
-            if gallery_order:
-                comment = get_gallery_order_comment_or_404(session, gallery_order, comment_id)
-                if comment_role_name(comment) != actor_role:
-                    raise HTTPException(status_code=403, detail="You can only edit your own role comments.")
-                comment.body = body
-                session.commit()
-                refresh(session, comment)
-                return build_comment_response_for_order(comment)
-            inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
-            if not inquiry:
-                raise HTTPException(status_code=404, detail="Order not found.")
-            comment = get_gallery_inquiry_comment_or_404(session, inquiry, comment_id)
-            if comment_role_name(comment) != actor_role:
-                raise HTTPException(status_code=403, detail="You can only edit your own role comments.")
-            comment.body = body
-            session.commit()
-            refresh(session, comment)
-            return build_comment_response_for_order(comment)
-        comment = get_order_comment_or_404(session, order, comment_id)
+        comment, latest_comment_id = get_comment_and_latest_id_query(session, order_number, comment_id)
         if comment_role_name(comment) != actor_role:
             raise HTTPException(status_code=403, detail="You can only edit your own role comments.")
-        comment.body = body
+
+        comments = type(comment).__table__
+        result = session.execute(
+            update(comments)
+            .where(comments.c.id == comment_id, comments.c.id == latest_comment_id)
+            .values(body=body)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Only the last comment can be edited.")
         session.commit()
         refresh(session, comment)
         return build_comment_response_for_order(comment)
@@ -834,29 +931,16 @@ def delete_comment(order_number: str, comment_id: int, authorization: str | None
     with SessionLocal() as session:
         admin_user = try_get_current_admin_user(session, authorization)
         actor_role = ROLE_ADMIN if admin_user else ROLE_CUSTOMER
-        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
-        if not order:
-            gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
-            if gallery_order:
-                comment = get_gallery_order_comment_or_404(session, gallery_order, comment_id)
-                if comment_role_name(comment) != actor_role:
-                    raise HTTPException(status_code=403, detail="You can only delete your own role comments.")
-                session.delete(comment)
-                session.commit()
-                return {"status": "deleted"}
-            inquiry = read_one(session, GalleryInquiry, "select * from gallery_inquiries where order_number = :order_number", {"order_number": order_number})
-            if not inquiry:
-                raise HTTPException(status_code=404, detail="Order not found.")
-            comment = get_gallery_inquiry_comment_or_404(session, inquiry, comment_id)
-            if comment_role_name(comment) != actor_role:
-                raise HTTPException(status_code=403, detail="You can only delete your own role comments.")
-            session.delete(comment)
-            session.commit()
-            return {"status": "deleted"}
-        comment = get_order_comment_or_404(session, order, comment_id)
+        comment, latest_comment_id = get_comment_and_latest_id_query(session, order_number, comment_id)
         if comment_role_name(comment) != actor_role:
             raise HTTPException(status_code=403, detail="You can only delete your own role comments.")
-        session.delete(comment)
+
+        comments = type(comment).__table__
+        result = session.execute(
+            delete(comments).where(comments.c.id == comment_id, comments.c.id == latest_comment_id)
+        )
+        if result.rowcount != 1:
+            raise HTTPException(status_code=409, detail="Only the last comment can be deleted.")
         session.commit()
         return {"status": "deleted"}
 
@@ -931,40 +1015,33 @@ def create_gallery_inquiry_checkout(order_number: str) -> dict[str, str]:
 
 @router.post("/orders/{order_number}/confirm-payment", response_model=CommissionOrderResponse)
 def confirm_checkout(order_number: str, payload: CheckoutConfirmRequest) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     if not STRIPE_SECRET_KEY:
         raise HTTPException(status_code=400, detail="Stripe is not configured.")
     checkout_session = stripe.checkout.Session.retrieve(payload.checkout_session_id)
-    if checkout_session.metadata.get("order_number") != order_number:
+    checkout_order_number = checkout_session.metadata.get("order_number")
+    if not checkout_order_number or normalize_order_number(checkout_order_number) != order_number:
         raise HTTPException(status_code=400, detail="Checkout session does not match the order.")
     if checkout_session.payment_status != "paid":
         raise HTTPException(status_code=400, detail="Checkout session is not paid.")
     with SessionLocal() as session:
         order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
         if order:
-            order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
-            order = mark_order_paid(session, order, payload.checkout_session_id)
-            if mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number):
-                session.commit()
-                refresh(session, order)
+            complete_commission_payment(session, order, checkout_session)
             return build_order_response_for_request(session, order, viewer_is_admin=False)
 
-        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number for update", {"order_number": order_number})
+        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
         if not gallery_order:
             raise HTTPException(status_code=404, detail="Order not found.")
         if gallery_order.stripe_checkout_session_id != payload.checkout_session_id:
             raise HTTPException(status_code=400, detail="Checkout session does not match the order.")
-        if not gallery_order.is_paid:
-            mark_gallery_order_paid(session, gallery_order, checkout_session)
-            session.commit()
-            refresh(session, gallery_order)
-            if gallery_order.customer_email:
-                link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{gallery_order.order_number}"
-                send_plain_email(gallery_order.customer_email, f"Your gallery order {gallery_order.order_number}", render_email_template("gallery_order.txt", order_number=gallery_order.order_number, link=link))
+        complete_gallery_payment(session, gallery_order, checkout_session)
         return build_gallery_order_response(session, gallery_order, viewer_is_admin=False)
 
 
 @router.post("/orders/{order_number}/confirm-received", response_model=CommissionOrderResponse)
 def confirm_order_received(order_number: str) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
         if order:
@@ -989,6 +1066,7 @@ def confirm_order_received(order_number: str) -> CommissionOrderResponse:
 
 @router.post("/orders/{order_number}/review", response_model=CommissionOrderResponse)
 def submit_order_review(order_number: str, payload: ReviewRequest) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     rating = payload.rating
     body = payload.body.strip()
     if rating < 1 or rating > 5:
@@ -1042,36 +1120,26 @@ async def stripe_webhook(request: Request, stripe_signature: str | None = Header
         if not checkout_session_id:
             return {"received": True}
         with SessionLocal() as session:
-            order = read_one(session, GalleryOrder, "select * from gallery_orders where stripe_checkout_session_id = :stripe_checkout_session_id for update", {"stripe_checkout_session_id": checkout_session_id})
-            if not order:
-                return {"received": True}
-            if order.is_paid:
-                return {"received": True}
-            mark_gallery_order_paid(session, order, checkout_session)
-            session.commit()
-            refresh(session, order)
-            if order.customer_email:
-                link = f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order.order_number}"
-                send_plain_email(order.customer_email, f"Your gallery order {order.order_number}", render_email_template("gallery_order.txt", order_number=order.order_number, link=link))
+            order = read_one(session, GalleryOrder, "select * from gallery_orders where stripe_checkout_session_id = :stripe_checkout_session_id", {"stripe_checkout_session_id": checkout_session_id})
+            if order:
+                complete_gallery_payment(session, order, checkout_session)
         return {"received": True}
     order_number = checkout_session.get("metadata", {}).get("order_number")
     checkout_session_id = checkout_session.get("id")
     if not order_number or not checkout_session_id:
         return {"received": True}
 
+    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
-        if not order or order.stripe_checkout_session_id == checkout_session_id:
-            return {"received": True}
-        order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
-        mark_order_paid(session, order, checkout_session_id)
-        mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number)
-        session.commit()
+        if order:
+            complete_commission_payment(session, order, checkout_session)
     return {"received": True}
 
 
 @router.post("/admin/orders/{order_number}/quote", response_model=CommissionOrderResponse)
 def set_order_quote(order_number: str, payload: QuoteRequest, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     with SessionLocal() as session:
         get_current_admin_user(session, authorization)
         items = parse_quote_items(payload)
@@ -1098,6 +1166,7 @@ def set_order_quote(order_number: str, payload: QuoteRequest, authorization: str
 
 @router.post("/admin/orders/{order_number}/status", response_model=CommissionOrderResponse)
 def update_order_status(order_number: str, payload: StatusUpdateRequest, authorization: str | None = Header(default=None)) -> CommissionOrderResponse:
+    order_number = normalize_order_number(order_number)
     allowed_statuses = {STATUS_IN_PROGRESS, STATUS_SHIPPED, STATUS_DELIVERED}
     if payload.status not in allowed_statuses:
         raise HTTPException(status_code=400, detail="Unsupported status transition.")

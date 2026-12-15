@@ -79,6 +79,14 @@ python app/main.py
 - authenticate the single admin from `ADMIN_EMAIL` and `ADMIN_PASSWORD`
 - listen on `http://localhost:8000`
 
+## Upgrade existing order numbers
+
+Stop the API and run the PostgreSQL migration before starting this version. It converts existing numbers such as `123456` to `KC-000123456` and updates quote and review references. Existing order links continue to work.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f sql/20261214_kc_order_numbers.sql
+```
+
 ## Notes
 
 - Application reads use parameterized lowercase SQL; SQLAlchemy still manages writes and transactions. Relationship lazy loading is disabled, and post-save refreshes use explicit SQL.

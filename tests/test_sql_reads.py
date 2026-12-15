@@ -1,7 +1,7 @@
 import asyncio
 from io import BytesIO
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 import jwt
@@ -10,8 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from starlette.datastructures import Headers
 
 from app import main, routes
-from app.dto import CategoryCreateRequest, CategoryUpdateRequest, CommissionCommentRequest, GalleryInquiryRequest, GalleryReorderRequest, QuoteRequest, ReviewRequest, StatusUpdateRequest
-from app.models import Base, CommissionCategory, GalleryOrder
+from app.dto import CategoryCreateRequest, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, GalleryInquiryRequest, GalleryReorderRequest, QuoteRequest, ReviewRequest, StatusUpdateRequest
+from app.models import Base, CommissionCategory, CommissionRequest, GalleryOrder
 from app.reads import read_all, read_one, refresh
 
 
@@ -105,13 +105,100 @@ class SqlReadTests(unittest.TestCase):
         with self.assertRaises(HTTPException) as forbidden:
             routes.update_comment(number, customer.id, CommissionCommentRequest(body='No'), self.auth)
         self.assertEqual(forbidden.exception.status_code, 403)
-        updated = routes.update_comment(number, customer.id, CommissionCommentRequest(body='Edited CASE'), None)
-        self.assertEqual(updated.body, 'Edited CASE')
+        with self.assertRaises(HTTPException) as older_comment:
+            routes.update_comment(number, customer.id, CommissionCommentRequest(body='No'), None)
+        self.assertEqual(older_comment.exception.status_code, 409)
+        with self.assertRaises(HTTPException) as forbidden_delete:
+            routes.delete_comment(number, admin.id, None)
+        self.assertEqual(forbidden_delete.exception.status_code, 403)
+        with self.assertRaises(HTTPException) as older_delete:
+            routes.delete_comment(number, customer.id, None)
+        self.assertEqual(older_delete.exception.status_code, 409)
+        updated = routes.update_comment(number, admin.id, CommissionCommentRequest(body='Edited Admin CASE'), self.auth)
+        self.assertEqual(updated.body, 'Edited Admin CASE')
         kind = routes.get_order(number, None).order_kind
         routes.update_comment_email_status(kind, customer.id, None, 'Test error')
         self.assertEqual(routes.get_order(number, None).comments[-2].email_error, 'Test error')
         routes.delete_comment(number, admin.id, self.auth)
+        updated = routes.update_comment(number, customer.id, CommissionCommentRequest(body='Edited CASE'), None)
+        self.assertEqual(updated.body, 'Edited CASE')
         self.assertEqual(routes.get_order(number, None).comments[-1].body, 'Edited CASE')
+
+    def test_admin_payment_notification_sends_once_across_confirmation_paths(self):
+        admin_email = 'admin@example.com'
+        customer_email = 'buyer@example.com'
+        cases = [
+            ('commission', '123449', 'webhook', 'Another Commission Buyer'),
+            ('commission', '123450', 'browser', 'Commission Buyer'),
+            ('gallery', '123451', 'webhook', 'Gallery Buyer'),
+            ('gallery', '123452', 'recovery', 'Another Gallery Buyer'),
+        ]
+        for kind, legacy_number, first_path, customer_name in cases:
+            with self.subTest(kind=kind, first_path=first_path):
+                number = f'KC-000{legacy_number}'
+                checkout_id = f'cs_{number}'
+                with self.sessions() as session:
+                    status_id = routes.get_status_by_name(session, routes.STATUS_PAYMENT).id
+                    if kind == 'commission':
+                        order = CommissionRequest(
+                            order_number=number, customer_name=customer_name, customer_email=customer_email,
+                            customer_phone='', instructions='', medium='', size='',
+                            status_id=status_id, quote_amount_cents=2500,
+                        )
+                    else:
+                        order = GalleryOrder(
+                            order_number=number, item_title='Artwork', item_image_url='', amount_cents=2500,
+                            customer_name='Customer', customer_email='', stripe_checkout_session_id=checkout_id,
+                            status_id=status_id,
+                        )
+                    session.add(order)
+                    session.commit()
+
+                checkout = routes.stripe.checkout.Session.construct_from({
+                    'id': checkout_id,
+                    'payment_status': 'paid',
+                    'metadata': {'order_number': legacy_number, 'order_kind': kind},
+                    'customer_details': {'name': customer_name, 'email': customer_email},
+                }, None)
+                stripe_event = {'type': 'checkout.session.completed', 'data': {'object': checkout}}
+                request = Mock(body=AsyncMock(return_value=b'{}'))
+                confirmation = CheckoutConfirmRequest(checkout_session_id=checkout_id)
+                routes.send_plain_email.reset_mock()
+                with (
+                    patch.object(routes, 'ADMIN_EMAIL', admin_email),
+                    patch.object(routes, 'STRIPE_WEBHOOK_SECRET', 'whsec_test'),
+                    patch.object(routes.stripe.checkout.Session, 'retrieve', return_value=checkout),
+                    patch.object(routes.stripe.Webhook, 'construct_event', return_value=stripe_event),
+                ):
+                    if first_path == 'browser':
+                        routes.confirm_checkout(legacy_number, confirmation)
+                    elif first_path == 'recovery':
+                        with self.sessions() as session, self.assertRaises(HTTPException) as sold:
+                            routes.settle_previous_gallery_checkout(session, checkout_id, checkout)
+                        self.assertEqual(sold.exception.status_code, 409)
+
+                    asyncio.run(routes.stripe_webhook(request, 'test-signature'))
+                    asyncio.run(routes.stripe_webhook(request, 'test-signature'))
+                    confirmed = routes.confirm_checkout(number, confirmation)
+
+                self.assertEqual(confirmed.status, 'In Progress' if kind == 'commission' else 'Ordered')
+                self.assertEqual(routes.get_order(legacy_number, None).order_number, number)
+                recipients = [call.args[0] for call in routes.send_plain_email.call_args_list]
+                self.assertEqual(recipients, [admin_email] if kind == 'commission' else [admin_email, customer_email])
+                _, subject, body = routes.send_plain_email.call_args_list[0].args
+                self.assertIn(f'{kind} order {number}', subject)
+                self.assertIn(f'{customer_name} has paid', body)
+                self.assertIn(f'/order/{number}', body)
+
+    def test_new_order_numbers_use_nine_digits_and_skip_existing_numbers(self):
+        with self.sessions() as session:
+            session.add(GalleryOrder(
+                order_number='KC-100000000', item_title='Artwork', item_image_url='', amount_cents=2500,
+                customer_name='Customer', customer_email='', stripe_checkout_session_id='cs_existing',
+            ))
+            session.commit()
+            with patch.object(routes.secrets, 'randbelow', side_effect=[0, 1]):
+                self.assertEqual(routes.generate_order_number(session), 'KC-100000001')
 
     def test_commission_status_comments_review_and_admin_list(self):
         category = routes.create_category(CategoryCreateRequest(name='Portrait'), self.auth)
@@ -139,7 +226,7 @@ class SqlReadTests(unittest.TestCase):
         inquiry = routes.create_gallery_inquiry(item.id, GalleryInquiryRequest(customer_email='buyer@example.com', body='First Question'))
         self.comments(inquiry.order_number)
         with self.sessions() as session:
-            order = GalleryOrder(order_number='123456', gallery_item_id=item.id, item_title=item.title, item_image_url='https://example.com/image', amount_cents=2500, customer_name='Customer', customer_email='', stripe_checkout_session_id='cs_test')
+            order = GalleryOrder(order_number='KC-000123456', gallery_item_id=item.id, item_title=item.title, item_image_url='https://example.com/image', amount_cents=2500, customer_name='Customer', customer_email='', stripe_checkout_session_id='cs_test')
             session.add(order)
             session.commit()
             refresh(session, order)
@@ -157,7 +244,7 @@ class SqlReadTests(unittest.TestCase):
         review = routes.submit_order_review('123456', ReviewRequest(rating=4, body='Lovely CASE'))
         self.assertEqual(review.review.rating, 4)
         with self.sessions() as session:
-            reward = routes.get_review_for_order(session, '123456')
+            reward = routes.get_review_for_order(session, 'KC-000123456')
             reward.stripe_promotion_code_id = 'Promo_Mixed'
             session.commit()
             self.assertTrue(routes.mark_review_discount_redeemed(session, 'Promo_Mixed', inquiry.order_number))
@@ -166,7 +253,7 @@ class SqlReadTests(unittest.TestCase):
             self.assertFalse(routes.review_discount_eligible(session, 'buyer@example.com'))
         summaries = routes.list_admin_orders(1, 1, self.auth)
         self.assertEqual((summaries.total, len(summaries.items)), (2, 1))
-        self.assertEqual(summaries.items[0].order_number, '123456')
+        self.assertEqual(summaries.items[0].order_number, 'KC-000123456')
 
 
 if __name__ == '__main__':

@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS gallery_item_images (
 
 CREATE TABLE IF NOT EXISTS gallery_orders (
     id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    order_number VARCHAR(6) NOT NULL UNIQUE,
+    order_number VARCHAR(12) NOT NULL UNIQUE,
     gallery_item_id INTEGER REFERENCES gallery_items (id) ON DELETE SET NULL,
     item_title VARCHAR(255) NOT NULL,
     item_image_url VARCHAR(1024) NOT NULL,
@@ -63,7 +63,7 @@ CREATE TABLE IF NOT EXISTS gallery_orders (
 
 CREATE TABLE IF NOT EXISTS gallery_inquiries (
     id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    order_number VARCHAR(6) NOT NULL UNIQUE,
+    order_number VARCHAR(12) NOT NULL UNIQUE,
     gallery_item_id INTEGER REFERENCES gallery_items (id) ON DELETE SET NULL,
     item_title VARCHAR(255) NOT NULL,
     item_image_url VARCHAR(1024) NOT NULL,
@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS commission_categories (
 
 CREATE TABLE IF NOT EXISTS commission_requests (
     id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    order_number VARCHAR(6) NOT NULL UNIQUE,
+    order_number VARCHAR(12) NOT NULL UNIQUE,
     customer_name VARCHAR(255) NOT NULL,
     customer_email VARCHAR(255) NOT NULL,
     customer_phone VARCHAR(64) NOT NULL,
@@ -147,7 +147,7 @@ CREATE TABLE IF NOT EXISTS gallery_order_comments (
 
 CREATE TABLE IF NOT EXISTS customer_reviews (
     id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    order_number VARCHAR(6) NOT NULL UNIQUE,
+    order_number VARCHAR(12) NOT NULL UNIQUE,
     order_kind VARCHAR(32) NOT NULL,
     customer_email VARCHAR(255) NOT NULL,
     rating INTEGER NOT NULL,
@@ -155,7 +155,7 @@ CREATE TABLE IF NOT EXISTS customer_reviews (
     discount_awarded BOOLEAN NOT NULL DEFAULT FALSE,
     discount_code VARCHAR(64),
     stripe_promotion_code_id VARCHAR(255),
-    discount_redeemed_order_number VARCHAR(6),
+    discount_redeemed_order_number VARCHAR(12),
     discount_redeemed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -253,7 +253,7 @@ WHERE name IN ('submitted', 'quoted', 'accepted', 'in_progress', 'shipped', 'del
 
 CREATE TABLE IF NOT EXISTS order_quote_items (
     id INTEGER PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
-    order_number VARCHAR(6) NOT NULL,
+    order_number VARCHAR(12) NOT NULL,
     label VARCHAR(255) NOT NULL,
     amount_cents INTEGER NOT NULL,
     display_order INTEGER NOT NULL DEFAULT 0,
@@ -286,7 +286,7 @@ ALTER TABLE commission_requests
     ADD COLUMN IF NOT EXISTS applied_review_discount_cents INTEGER NOT NULL DEFAULT 0;
 
 ALTER TABLE customer_reviews
-    ADD COLUMN IF NOT EXISTS discount_redeemed_order_number VARCHAR(6);
+    ADD COLUMN IF NOT EXISTS discount_redeemed_order_number VARCHAR(12);
 
 ALTER TABLE customer_reviews
     ADD COLUMN IF NOT EXISTS discount_redeemed_at TIMESTAMPTZ;

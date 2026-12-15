@@ -1,0 +1,4 @@
+{customer_name} has paid for {order_kind} order {order_number}.
+
+View the order:
+{link}

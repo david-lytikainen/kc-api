@@ -54,7 +54,7 @@ class CommissionRequest(Base):
     __tablename__ = "commission_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_number: Mapped[str] = mapped_column(String(6), nullable=False, unique=True, index=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, unique=True, index=True)
     customer_name: Mapped[str] = mapped_column(String(255), nullable=False)
     customer_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     customer_phone: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -136,7 +136,7 @@ class GalleryOrder(Base):
     __tablename__ = "gallery_orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_number: Mapped[str] = mapped_column(String(6), nullable=False, unique=True, index=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, unique=True, index=True)
     gallery_item_id: Mapped[int | None] = mapped_column(ForeignKey("gallery_items.id"), nullable=True, index=True)
     item_title: Mapped[str] = mapped_column(String(255), nullable=False)
     item_image_url: Mapped[str] = mapped_column(String(1024), nullable=False)
@@ -165,7 +165,7 @@ class GalleryInquiry(Base):
     __tablename__ = "gallery_inquiries"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_number: Mapped[str] = mapped_column(String(6), nullable=False, unique=True, index=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, unique=True, index=True)
     gallery_item_id: Mapped[int | None] = mapped_column(ForeignKey("gallery_items.id"), nullable=True, index=True)
     item_title: Mapped[str] = mapped_column(String(255), nullable=False)
     item_image_url: Mapped[str] = mapped_column(String(1024), nullable=False)
@@ -210,7 +210,7 @@ class OrderQuoteItem(Base):
     __tablename__ = "order_quote_items"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_number: Mapped[str] = mapped_column(String(6), nullable=False, index=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
     label: Mapped[str] = mapped_column(String(255), nullable=False)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
     display_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
@@ -222,15 +222,15 @@ class CustomerReview(Base):
     __tablename__ = "customer_reviews"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    order_number: Mapped[str] = mapped_column(String(6), nullable=False, unique=True, index=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, unique=True, index=True)
     order_kind: Mapped[str] = mapped_column(String(32), nullable=False)
     customer_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     rating: Mapped[int] = mapped_column(Integer, nullable=False)
     body: Mapped[str] = mapped_column(Text, nullable=False)
     discount_awarded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    discount_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
-    stripe_promotion_code_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
-    discount_redeemed_order_number: Mapped[str | None] = mapped_column(String(6), nullable=True, index=True)
+    discount_code: Mapped[str | None] = mapped_column(String(64), nullable=True, unique=True, index=True)
+    stripe_promotion_code_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
+    discount_redeemed_order_number: Mapped[str | None] = mapped_column(String(12), nullable=True, index=True)
     discount_redeemed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
