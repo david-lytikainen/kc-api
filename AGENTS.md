@@ -1,0 +1,15 @@
+- Mobile will be the main use of this website. Always make everything with mobile look as priority
+- make all imports in one line instead of stacking them vertically
+- net negative code changes are always preferred over net positive
+- For table models in the backend, make all fields only be one line
+- Never use enums
+- Always use bootstrap and minimize custom CSS (unless necessary)
+- for handling mobile, use bootstrap such as col-12, p-0, then for bigger screens on that tag use like col-md-4, p-md-2 (these are examples not an exact template)
+- for all DB reads use raw sql with parameters in lowercase
+- use native div, detail (for accordions), summary, i, container, dialog (for modals) tags
+- Image standard: when a user uploads an image(s), convert to AVIF and upload the image after that to s3 or filesystem. If the conversion to AVIF fails, keep the original format
+- table changes: for fastapi add a small script in the lifespan so that the next run picks up the sql change
+- always NPM run build for UI after making changes
+- make all date, pickers first have you pick the year, then have you pick the month, then have you pick the day (there is one in sas-ui)
+- New apps should follow the same stack and coding style as the existing DAVID and KC apps.
+- always put the className as the first directive in every tag
