@@ -1,0 +1,9 @@
+A new {submission_type} was created.
+
+Order number: {order_number}
+Service or artwork: {item_name}
+Customer: {customer}
+Status: {status}
+
+View the order:
+{link}

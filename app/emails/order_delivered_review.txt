@@ -1,0 +1,4 @@
+Your order has been delivered.
+
+If you want to leave a review, open your order here:
+{link}
