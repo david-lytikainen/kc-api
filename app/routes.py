@@ -486,7 +486,7 @@ def build_order_response_for_request(session: Session, order: CommissionRequest,
     for file in files:
         file_url = build_presigned_s3_url(file.s3_key)
         response_files.append(CommissionFileResponse(id=file.id, file_name=file.file_name, file_url=file_url, content_type=file.content_type, size_bytes=file.size_bytes, created_at=file.created_at))
-    return CommissionOrderResponse(order_kind="commission", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone=order.customer_phone, gallery_item_id=None, category_name=category_name, category_id=order.category_id, custom_category_name=order.custom_category_name, instructions=order.instructions, medium=order.medium, size=order.size, status=status_name(order), quote_amount_cents=order.quote_amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=None, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=review_discount_available)
+    return CommissionOrderResponse(order_kind="commission", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone=order.customer_phone, gallery_item_id=None, category_name=category_name, category_id=order.category_id, custom_category_name=order.custom_category_name, instructions=order.instructions, medium=order.medium, size=order.size, status=status_name(order), quote_amount_cents=order.quote_amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=None, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=review_discount_available)
 
 
 def build_gallery_order_response(session: Session, order: GalleryOrder, viewer_is_admin: bool) -> CommissionOrderResponse:
@@ -499,7 +499,7 @@ def build_gallery_order_response(session: Session, order: GalleryOrder, viewer_i
     can_leave_review = (not viewer_is_admin) and order.is_paid and status == STATUS_DELIVERED and review is None
     discount_eligible = can_leave_review and review_discount_eligible(session, order.customer_email)
     payable_amount_cents = max(order.amount_cents - order.applied_review_discount_cents, 0)
-    return CommissionOrderResponse(order_kind="gallery", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone="", gallery_item_id=order.gallery_item_id, category_name=order.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=status, quote_amount_cents=order.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=image_url, shipping_name=order.shipping_name, shipping_line1=order.shipping_line1, shipping_line2=order.shipping_line2, shipping_city=order.shipping_city, shipping_state=order.shipping_state, shipping_postal_code=order.shipping_postal_code, shipping_country=order.shipping_country, payment_pending=not order.is_paid, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), customer_confirmed_at=order.customer_confirmed_at, created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=False)
+    return CommissionOrderResponse(order_kind="gallery", order_number=order.order_number, customer_name=order.customer_name, customer_email=order.customer_email, customer_phone="", gallery_item_id=order.gallery_item_id, category_name=order.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=status, quote_amount_cents=order.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=order.applied_review_discount_cents, gallery_image_url=image_url, shipping_name=order.shipping_name, shipping_line1=order.shipping_line1, shipping_line2=order.shipping_line2, shipping_city=order.shipping_city, shipping_state=order.shipping_state, shipping_postal_code=order.shipping_postal_code, shipping_country=order.shipping_country, payment_pending=not order.is_paid, tracking_link=order.tracking_link, quote_items=load_quote_items(session, order.order_number), created_at=order.created_at, updated_at=order.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=build_review_response(review) if review else None, can_leave_review=can_leave_review, review_discount_eligible=discount_eligible, review_discount_available=False)
 
 
 def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, viewer_is_admin: bool) -> CommissionOrderResponse:
@@ -508,7 +508,7 @@ def build_gallery_inquiry_response(session: Session, inquiry: GalleryInquiry, vi
     comments = load_gallery_inquiry_comments(session, inquiry.id)
     response_files = [CommissionFileResponse(id=inquiry.id, file_name=inquiry.item_title, file_url=image_url, content_type="image/*", size_bytes=0, created_at=inquiry.created_at)] if image_url else []
     payable_amount_cents = inquiry.amount_cents
-    return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=inquiry.status.name if inquiry.status else STATUS_INQUIRY, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=None, quote_items=load_quote_items(session, inquiry.order_number), customer_confirmed_at=None, created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
+    return CommissionOrderResponse(order_kind="gallery_inquiry", order_number=inquiry.order_number, customer_name=inquiry.customer_name, customer_email=inquiry.customer_email, customer_phone="", gallery_item_id=inquiry.gallery_item_id, category_name=inquiry.item_title, category_id=None, custom_category_name=None, instructions="", medium="", size="", status=inquiry.status.name if inquiry.status else STATUS_INQUIRY, quote_amount_cents=inquiry.amount_cents, payable_amount_cents=payable_amount_cents, applied_review_discount_cents=0, gallery_image_url=image_url, shipping_name=None, shipping_line1=None, shipping_line2=None, shipping_city=None, shipping_state=None, shipping_postal_code=None, shipping_country=None, payment_pending=False, tracking_link=None, quote_items=load_quote_items(session, inquiry.order_number), created_at=inquiry.created_at, updated_at=inquiry.updated_at, viewer_is_admin=viewer_is_admin, files=response_files, comments=[build_comment_response_for_order(comment) for comment in comments], review=None, can_leave_review=False, review_discount_eligible=False, review_discount_available=False)
 
 
 def send_admin_submission_email(order_number: str, *, submission_type: str, item_name: str, customer: str, status: str) -> None:
@@ -828,13 +828,13 @@ def list_admin_orders(page: int = Query(default=1, ge=1), page_size: int = Query
         categories = read_all(session, CommissionCategory, "select * from commission_categories where id in :ids", {"ids": category_ids}) if category_ids else []
         category_by_id = {category.id: category for category in categories}
         summaries = [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="commission", customer_name=order.customer_name, customer_email=order.customer_email, category_name=category_by_id[order.category_id].name if order.category_id and order.category_id in category_by_id else order.custom_category_name or "Custom", status=status_name(order), amount_cents=order.quote_amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="commission", customer_name=order.customer_name, customer_email=order.customer_email, category_name=category_by_id[order.category_id].name if order.category_id and order.category_id in category_by_id else order.custom_category_name or "Custom", status=status_name(order), amount_cents=order.quote_amount_cents, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in commission_orders
         ] + [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else (STATUS_ORDERED if order.is_paid else STATUS_PAYMENT), amount_cents=order.amount_cents, customer_confirmed_at=order.customer_confirmed_at, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else (STATUS_ORDERED if order.is_paid else STATUS_PAYMENT), amount_cents=order.amount_cents, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in gallery_orders
         ] + [
-            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery_inquiry", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else STATUS_INQUIRY, amount_cents=order.amount_cents, customer_confirmed_at=None, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
+            CommissionOrderSummaryResponse(order_number=order.order_number, order_kind="gallery_inquiry", customer_name=order.customer_name, customer_email=order.customer_email, category_name=order.item_title, status=order.status.name if order.status else STATUS_INQUIRY, amount_cents=order.amount_cents, can_open=True, created_at=order.created_at, updated_at=order.updated_at)
             for order in gallery_inquiries
         ]
         summaries.sort(key=lambda order: (order.created_at, order.order_number), reverse=True)
@@ -1164,31 +1164,6 @@ def confirm_checkout(order_number: str, payload: CheckoutConfirmRequest) -> Comm
         if gallery_order.stripe_checkout_session_id != payload.checkout_session_id:
             raise HTTPException(status_code=400, detail="Checkout session does not match the order.")
         complete_gallery_payment(session, gallery_order, checkout_session)
-        return build_gallery_order_response(session, gallery_order, viewer_is_admin=False)
-
-
-@router.post("/orders/{order_number}/confirm-received", response_model=CommissionOrderResponse)
-def confirm_order_received(order_number: str) -> CommissionOrderResponse:
-    order_number = normalize_order_number(order_number)
-    with SessionLocal() as session:
-        order = read_one(session, CommissionRequest, "select * from commission_requests where order_number = :order_number", {"order_number": order_number})
-        if order:
-            if status_name(order) != STATUS_DELIVERED:
-                raise HTTPException(status_code=400, detail="This order is not ready for customer confirmation.")
-            if not order.customer_confirmed_at:
-                order.customer_confirmed_at = datetime.now(timezone.utc)
-                session.commit()
-                refresh(session, order)
-            return build_order_response_for_request(session, order, viewer_is_admin=False)
-        gallery_order = read_one(session, GalleryOrder, "select * from gallery_orders where order_number = :order_number", {"order_number": order_number})
-        if not gallery_order:
-            raise HTTPException(status_code=404, detail="Order not found.")
-        if not gallery_order.is_paid or not gallery_order.status or gallery_order.status.name != STATUS_DELIVERED:
-            raise HTTPException(status_code=400, detail="This order is not ready for customer confirmation.")
-        if not gallery_order.customer_confirmed_at:
-            gallery_order.customer_confirmed_at = datetime.now(timezone.utc)
-            session.commit()
-            refresh(session, gallery_order)
         return build_gallery_order_response(session, gallery_order, viewer_is_admin=False)
 
 

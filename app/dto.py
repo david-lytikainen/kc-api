@@ -169,7 +169,6 @@ class CommissionOrderSummaryResponse(DtoModel):
     category_name: str
     status: str
     amount_cents: int | None
-    customer_confirmed_at: datetime | None
     can_open: bool
     created_at: datetime
     updated_at: datetime
@@ -217,7 +216,6 @@ class CommissionOrderResponse(DtoModel):
     payment_pending: bool
     tracking_link: str | None
     quote_items: list[QuoteItemResponse]
-    customer_confirmed_at: datetime | None
     created_at: datetime
     updated_at: datetime
     viewer_is_admin: bool

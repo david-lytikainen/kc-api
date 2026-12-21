@@ -69,6 +69,11 @@ def sync_schema() -> None:
         schema = inspect(connection)
         names = connection.dialect.identifier_preparer
 
+        for table_name in ("commission_requests", "gallery_orders"):
+            existing = {column["name"] for column in schema.get_columns(table_name)}
+            if "customer_confirmed_at" in existing:
+                connection.exec_driver_sql(f"alter table {names.quote(table_name)} drop column {names.quote('customer_confirmed_at')}")
+
         for table in Base.metadata.sorted_tables:
             table_name = names.format_table(table)
             existing = {column["name"] for column in schema.get_columns(table.name, schema=table.schema)}

@@ -56,7 +56,6 @@ CREATE TABLE IF NOT EXISTS gallery_orders (
     shipping_postal_code VARCHAR(64),
     shipping_country VARCHAR(64),
     stripe_checkout_session_id VARCHAR(255) NOT NULL UNIQUE,
-    customer_confirmed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -97,7 +96,6 @@ CREATE TABLE IF NOT EXISTS commission_requests (
     quote_amount_cents INTEGER,
     applied_review_discount_cents INTEGER NOT NULL DEFAULT 0,
     stripe_checkout_session_id VARCHAR(255),
-    customer_confirmed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -224,16 +222,16 @@ SET status_id = (SELECT id FROM commission_statuses WHERE name = 'Delivered')
 WHERE status_id = (SELECT id FROM commission_statuses WHERE name = 'delivered');
 
 ALTER TABLE commission_requests
-    ADD COLUMN IF NOT EXISTS customer_confirmed_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS tracking_link VARCHAR(2048);
 
 ALTER TABLE commission_requests
-    ADD COLUMN IF NOT EXISTS tracking_link VARCHAR(2048);
-
-ALTER TABLE gallery_orders
-    ADD COLUMN IF NOT EXISTS customer_confirmed_at TIMESTAMPTZ;
+    DROP COLUMN IF EXISTS customer_confirmed_at;
 
 ALTER TABLE gallery_orders
     ADD COLUMN IF NOT EXISTS tracking_link VARCHAR(2048);
+
+ALTER TABLE gallery_orders
+    DROP COLUMN IF EXISTS customer_confirmed_at;
 
 ALTER TABLE gallery_inquiries
     ADD COLUMN IF NOT EXISTS status_id INTEGER REFERENCES commission_statuses (id);

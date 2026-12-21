@@ -213,7 +213,6 @@ class SqlReadTests(unittest.TestCase):
         self.assertEqual(routes.decline_order(number).status, 'declined')
         for status in ['accepted', 'in_progress', 'shipped', 'delivered']:
             self.assertEqual(routes.update_order_status(number, StatusUpdateRequest(status=status), self.auth).status, status)
-        self.assertIsNotNone(routes.confirm_order_received(number).customer_confirmed_at)
         review = routes.submit_order_review(number, ReviewRequest(rating=5, body='Great CASE'))
         self.assertEqual(review.review.body, 'Great CASE')
         self.assertFalse(review.review_discount_eligible)
@@ -240,7 +239,6 @@ class SqlReadTests(unittest.TestCase):
         self.comments('123456')
         delivered = routes.update_order_status('123456', StatusUpdateRequest(status='delivered'), self.auth)
         self.assertEqual(delivered.shipping_city, 'New York')
-        self.assertIsNotNone(routes.confirm_order_received('123456').customer_confirmed_at)
         review = routes.submit_order_review('123456', ReviewRequest(rating=4, body='Lovely CASE'))
         self.assertEqual(review.review.rating, 4)
         with self.sessions() as session:
