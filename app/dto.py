@@ -211,13 +211,13 @@ class CommissionOrderResponse(DtoModel):
     payable_amount_cents: int | None
     applied_review_discount_cents: int
     gallery_image_url: str | None
-    shipping_name: str | None
-    shipping_line1: str | None
-    shipping_line2: str | None
-    shipping_city: str | None
-    shipping_state: str | None
-    shipping_postal_code: str | None
-    shipping_country: str | None
+    shipping_name: str | None = None
+    shipping_line1: str | None = None
+    shipping_line2: str | None = None
+    shipping_city: str | None = None
+    shipping_state: str | None = None
+    shipping_postal_code: str | None = None
+    shipping_country: str | None = None
     payment_pending: bool
     tracking_link: str | None
     quote_items: list[QuoteItemResponse]

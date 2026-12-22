@@ -50,7 +50,17 @@ class CommissionCategory(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
-class CommissionRequest(Base):
+class ShippingAddressFields:
+    shipping_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    shipping_line1: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    shipping_line2: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    shipping_city: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    shipping_state: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    shipping_postal_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    shipping_country: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class CommissionRequest(ShippingAddressFields, Base):
     __tablename__ = "commission_requests"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -78,6 +88,18 @@ class CommissionFile(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     commission_request_id: Mapped[int] = mapped_column(ForeignKey("commission_requests.id"), nullable=False, index=True)
+    file_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    s3_key: Mapped[str] = mapped_column(String(512), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(255), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
+
+
+class OrderImage(Base):
+    __tablename__ = "order_images"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_number: Mapped[str] = mapped_column(String(12), nullable=False, index=True)
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
     s3_key: Mapped[str] = mapped_column(String(512), nullable=False)
     content_type: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -131,7 +153,13 @@ class GalleryItemImage(Base):
     gallery_item: Mapped[GalleryItem] = relationship(lazy="raise", back_populates="images")
 
 
-class GalleryOrder(Base):
+class GalleryPaymentFields(ShippingAddressFields):
+    applied_review_discount_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    tracking_link: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+
+
+class GalleryOrder(GalleryPaymentFields, Base):
     __tablename__ = "gallery_orders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -140,26 +168,16 @@ class GalleryOrder(Base):
     item_title: Mapped[str] = mapped_column(String(255), nullable=False)
     item_image_url: Mapped[str] = mapped_column(String(1024), nullable=False)
     amount_cents: Mapped[int] = mapped_column(Integer, nullable=False)
-    applied_review_discount_cents: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     status_id: Mapped[int | None] = mapped_column(ForeignKey("commission_statuses.id"), nullable=True, index=True)
-    is_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     customer_name: Mapped[str] = mapped_column(String(255), nullable=False)
     customer_email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
-    shipping_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    shipping_line1: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    shipping_line2: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    shipping_city: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    shipping_state: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    shipping_postal_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    shipping_country: Mapped[str | None] = mapped_column(String(64), nullable=True)
     stripe_checkout_session_id: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
-    tracking_link: Mapped[str | None] = mapped_column(String(2048), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     status: Mapped[CommissionStatusType | None] = relationship(lazy="raise")
 
 
-class GalleryInquiry(Base):
+class GalleryInquiry(GalleryPaymentFields, Base):
     __tablename__ = "gallery_inquiries"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -171,6 +189,7 @@ class GalleryInquiry(Base):
     status_id: Mapped[int] = mapped_column(ForeignKey("commission_statuses.id"), nullable=False, index=True)
     customer_name: Mapped[str] = mapped_column(String(255), nullable=False, default="Customer")
     customer_email: Mapped[str] = mapped_column(String(255), nullable=False, default="", index=True)
+    stripe_checkout_session_id: Mapped[str | None] = mapped_column(String(255), nullable=True, unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     status: Mapped[CommissionStatusType] = relationship(lazy="raise")

@@ -1,4 +1,5 @@
 from contextlib import asynccontextmanager
+import logging
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -9,6 +10,9 @@ from sqlalchemy.schema import CreateColumn, CreateIndex
 from app.config import CORS_ORIGIN_LIST, SessionLocal, engine
 from app.models import Base, COMMISSION_STATUS_NAMES, ROLE_NAMES, CommissionStatusType, Role
 from app.routes import router
+
+
+logger = logging.getLogger(__name__)
 
 
 def sync_bootstrap_lookup_tables() -> None:
@@ -57,6 +61,7 @@ def sync_bootstrap_lookup_tables() -> None:
 
 
 def sync_schema() -> None:
+    logger.info("Starting database schema sync")
     with engine.begin() as connection:
         if connection.dialect.name == "postgresql":
             # Serialize schema changes when multiple API workers start together.
@@ -72,7 +77,10 @@ def sync_schema() -> None:
         for table_name in ("commission_requests", "gallery_orders"):
             existing = {column["name"] for column in schema.get_columns(table_name)}
             if "customer_confirmed_at" in existing:
-                connection.exec_driver_sql(f"alter table {names.quote(table_name)} drop column {names.quote('customer_confirmed_at')}")
+                statement = f"alter table {names.quote(table_name)} drop column {names.quote('customer_confirmed_at')}"
+                logger.info("Schema sync dropping obsolete column %s.customer_confirmed_at", table_name)
+                logger.debug("Schema sync SQL: %s", statement)
+                connection.exec_driver_sql(statement)
 
         for table in Base.metadata.sorted_tables:
             table_name = names.format_table(table)
@@ -101,18 +109,25 @@ def sync_schema() -> None:
                     target = foreign_key.column
                     definition += f" references {names.format_table(target.table)} ({names.quote(target.name)})"
 
-                connection.exec_driver_sql(f"alter table {table_name} add column {definition}")
+                statement = f"alter table {table_name} add column {definition}"
+                logger.info("Schema sync adding column %s.%s", table.name, column.name)
+                logger.debug("Schema sync SQL: %s", statement)
+                connection.exec_driver_sql(statement)
                 added.add(column.name)
 
                 if column.unique and not column.index:
                     index_name = names.quote(f"ix_{table.name}_{column.name}")
-                    connection.exec_driver_sql(
-                        f"create unique index if not exists {index_name} on {table_name} ({names.quote(column.name)})"
-                    )
+                    statement = f"create unique index if not exists {index_name} on {table_name} ({names.quote(column.name)})"
+                    logger.info("Schema sync adding unique index ix_%s_%s", table.name, column.name)
+                    logger.debug("Schema sync SQL: %s", statement)
+                    connection.exec_driver_sql(statement)
 
             for index in table.indexes:
                 if added.intersection(column.name for column in index.columns):
+                    logger.info("Schema sync adding index %s", index.name)
+                    logger.debug("Schema sync SQL: %s", CreateIndex(index, if_not_exists=True).compile(dialect=connection.dialect))
                     connection.execute(CreateIndex(index, if_not_exists=True))
+    logger.info("Database schema sync complete")
 
 
 @asynccontextmanager

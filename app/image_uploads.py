@@ -4,6 +4,15 @@ from pathlib import Path
 from PIL import Image
 
 
+def detect_order_image_type(content: bytes) -> str | None:
+    try:
+        with Image.open(BytesIO(content), formats=("JPEG", "PNG", "WEBP", "GIF", "AVIF")) as image:
+            image.verify()
+            return Image.MIME.get(image.format)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+
+
 def prepare_image_upload(content: bytes, filename: str, content_type: str | None) -> tuple[bytes, str, str | None]:
     """Convert supported images to AVIF, preserving the original if conversion fails."""
     try:
