@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from email.message import EmailMessage
+from hashlib import sha256
 import hmac
 from pathlib import Path
 import secrets
@@ -17,7 +18,7 @@ import stripe
 from app.config import ADMIN_EMAIL, ADMIN_NAME, ADMIN_PASSWORD, AWS_REGION, JWT_SECRET, MAIL_PASSWORD, MAIL_PORT, MAIL_SERVER, MAIL_USERNAME, PUBLIC_APP_BASE_URL, S3_BUCKET, STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, SessionLocal
 from app.image_uploads import prepare_image_upload
 from app.reads import read_all, read_one, refresh
-from app.dto import AdminReviewResponse, AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, PaginatedReviewsResponse, QuoteRequest, QuoteItemResponse, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
+from app.dto import AdminReviewResponse, AuthResponse, CategoryCreateRequest, CategoryResponse, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, CommissionCommentResponse, CommissionFileResponse, CommissionOrderResponse, CommissionOrderSummaryResponse, GalleryCheckoutRequest, GalleryInquiryRequest, GalleryItemImageResponse, GalleryItemResponse, GalleryReorderRequest, LoginRequest, PaginatedOrdersResponse, PaginatedReviewsResponse, QuoteRequest, QuoteItemResponse, ReviewRequest, ReviewResponse, StatusUpdateRequest, UserResponse
 from app.models import ROLE_ADMIN, ROLE_CUSTOMER, STATUS_DELIVERED, STATUS_IN_PROGRESS, STATUS_INQUIRY, STATUS_ORDERED, STATUS_PAYMENT, STATUS_SHIPPED, STATUS_SUBMITTED, CommissionCategory, CommissionComment, CommissionFile, CommissionRequest, CommissionStatusType, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryItemImage, GalleryOrder, GalleryOrderComment, OrderQuoteItem, Role
 
 
@@ -360,42 +361,60 @@ def settle_previous_gallery_checkout(session: Session, checkout_session_id: str,
     raise HTTPException(status_code=409, detail="This artwork has just been sold. Please refresh the gallery.")
 
 
-def get_gallery_item_for_checkout(session: Session, item_id: int) -> GalleryItem:
+def gallery_checkout_resume_key(payload: GalleryCheckoutRequest | None, scope: str) -> str | None:
+    if payload and payload.resume_token:
+        return sha256(f"{scope}:{payload.resume_token}".encode()).hexdigest()
+    return None
+
+
+def get_gallery_item_for_checkout(session: Session, item_id: int, resume_key: str | None) -> tuple[GalleryItem, str | None]:
     item = read_one(session, GalleryItem, "select * from gallery_items where id = :id for update", {"id": item_id})
     if not item or not item.is_published:
         raise HTTPException(status_code=404, detail="Gallery item not found.")
     if item.is_sold or not item.price_cents:
         raise HTTPException(status_code=409, detail="This artwork is no longer available to buy.")
-    now = datetime.now(timezone.utc)
-    if item.reservation_expires_at and item.reservation_expires_at > now:
-        raise HTTPException(status_code=409, detail="This artwork is temporarily reserved while another customer checks out. Please check back in 30 minutes if it’s still available.")
-    if item.reserved_checkout_session_id:
+    expires_at = item.reservation_expires_at
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    reserved = expires_at is not None and expires_at > datetime.now(timezone.utc)
+    previous_id = item.reserved_checkout_session_id
+    reserved_error = HTTPException(status_code=409, detail="This artwork is temporarily reserved while another customer checks out. Please check back in 30 minutes if it’s still available.")
+    if reserved and not (resume_key and previous_id):
+        raise reserved_error
+    if previous_id:
         try:
-            previous_checkout = stripe.checkout.Session.retrieve(item.reserved_checkout_session_id)
-        except Exception as exc:
+            previous_checkout = stripe.checkout.Session.retrieve(previous_id)
+        except stripe.StripeError as exc:
             raise HTTPException(status_code=503, detail="Unable to confirm the previous checkout. Please try again shortly.") from exc
-        if previous_checkout.get("payment_status") == "paid":
-            settle_previous_gallery_checkout(session, item.reserved_checkout_session_id, previous_checkout)
-        if previous_checkout.get("status") == "open":
+        if previous_checkout.get("status") == "open" and previous_checkout.get("payment_status") != "paid":
+            if reserved:
+                stored_key = (previous_checkout.get("metadata") or {}).get("resume_key")
+                if resume_key and stored_key and hmac.compare_digest(resume_key, stored_key) and previous_checkout.get("url"):
+                    return item, previous_checkout["url"]
+                raise reserved_error
             try:
-                stripe.checkout.Session.expire(item.reserved_checkout_session_id)
-            except Exception as exc:
+                previous_checkout = stripe.checkout.Session.expire(previous_id)
+            except stripe.StripeError as exc:
                 try:
-                    previous_checkout = stripe.checkout.Session.retrieve(item.reserved_checkout_session_id)
-                except Exception:
+                    previous_checkout = stripe.checkout.Session.retrieve(previous_id)
+                except stripe.StripeError:
                     raise HTTPException(status_code=503, detail="Unable to confirm the previous checkout. Please try again shortly.") from exc
-                if previous_checkout.get("payment_status") == "paid":
-                    settle_previous_gallery_checkout(session, item.reserved_checkout_session_id, previous_checkout)
-                if previous_checkout.get("status") == "open":
-                    raise HTTPException(status_code=503, detail="Unable to close the previous checkout. Please try again shortly.") from exc
+        if previous_checkout.get("payment_status") == "paid":
+            settle_previous_gallery_checkout(session, previous_id, previous_checkout)
+        if previous_checkout.get("status") == "complete":
+            raise HTTPException(status_code=409, detail="Payment for this artwork is still processing. Please check back shortly.")
+        if previous_checkout.get("status") != "expired":
+            raise HTTPException(status_code=503, detail="Unable to close the previous checkout. Please try again shortly.")
         item.reservation_expires_at = None
         item.reserved_checkout_session_id = None
-    return item
+    return item, None
 
 
-def begin_gallery_checkout(session: Session, *, item: GalleryItem, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str], amount_cents: int | None = None, promotion_code_id: str | None = None) -> stripe.checkout.Session:
+def begin_gallery_checkout(session: Session, *, item: GalleryItem, customer_email: str, success_url: str, cancel_url: str, metadata: dict[str, str], amount_cents: int | None = None, promotion_code_id: str | None = None, resume_key: str | None = None) -> stripe.checkout.Session:
     checkout_amount_cents = amount_cents if amount_cents is not None else item.price_cents
     checkout_metadata = {**metadata, "amount_cents": str(checkout_amount_cents)}
+    if resume_key:
+        checkout_metadata["resume_key"] = resume_key
     checkout = create_checkout_session(success_url=success_url, cancel_url=cancel_url, customer_email=customer_email or None, amount_cents=checkout_amount_cents, product_name=item.title, metadata=checkout_metadata, collect_shipping=True, promotion_code_id=promotion_code_id)
     item.reservation_expires_at = datetime.now(timezone.utc) + timedelta(minutes=30)
     item.reserved_checkout_session_id = checkout.id
@@ -1115,27 +1134,33 @@ def create_gallery_inquiry(item_id: int, payload: GalleryInquiryRequest) -> Comm
 
 
 @router.post("/gallery/{item_id}/checkout")
-def create_gallery_checkout(item_id: int) -> dict[str, str]:
+def create_gallery_checkout(item_id: int, payload: GalleryCheckoutRequest | None = None) -> dict[str, str]:
     with SessionLocal() as session:
         if not STRIPE_SECRET_KEY:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
-        item = get_gallery_item_for_checkout(session, item_id)
+        resume_key = gallery_checkout_resume_key(payload, f"gallery:{item_id}")
+        item, checkout_url = get_gallery_item_for_checkout(session, item_id, resume_key)
+        if checkout_url:
+            return {"url": checkout_url}
         order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, customer_email="", success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}", metadata={"order_kind": "gallery", "order_number": order_number, "gallery_item_id": str(item.id)})
+        checkout = begin_gallery_checkout(session, item=item, customer_email="", success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}", metadata={"order_kind": "gallery", "order_number": order_number, "gallery_item_id": str(item.id)}, resume_key=resume_key)
         return {"url": checkout.url}
 
 
 @router.post("/gallery-inquiries/{order_number}/checkout")
-def create_gallery_inquiry_checkout(order_number: str) -> dict[str, str]:
+def create_gallery_inquiry_checkout(order_number: str, payload: GalleryCheckoutRequest | None = None) -> dict[str, str]:
     with SessionLocal() as session:
         inquiry = get_gallery_inquiry_or_404(session, order_number)
         if not inquiry.gallery_item_id:
             raise HTTPException(status_code=400, detail="This inquiry cannot be purchased.")
         if not STRIPE_SECRET_KEY:
             raise HTTPException(status_code=400, detail="Stripe is not configured.")
-        item = get_gallery_item_for_checkout(session, inquiry.gallery_item_id)
+        resume_key = gallery_checkout_resume_key(payload, f"inquiry:{inquiry.order_number}")
+        item, checkout_url = get_gallery_item_for_checkout(session, inquiry.gallery_item_id, resume_key)
+        if checkout_url:
+            return {"url": checkout_url}
         purchase_order_number = generate_order_number(session)
-        checkout = begin_gallery_checkout(session, item=item, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number}, promotion_code_id=available_review_promotion_code(session, inquiry.customer_email))
+        checkout = begin_gallery_checkout(session, item=item, customer_email=inquiry.customer_email, amount_cents=inquiry.amount_cents, success_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{purchase_order_number}?checkout_session_id={{CHECKOUT_SESSION_ID}}", cancel_url=f"{PUBLIC_APP_BASE_URL.rstrip('/')}/order/{inquiry.order_number}", metadata={"order_kind": "gallery", "order_number": purchase_order_number, "gallery_item_id": str(item.id), "inquiry_order_number": inquiry.order_number}, promotion_code_id=available_review_promotion_code(session, inquiry.customer_email), resume_key=resume_key)
         return {"url": checkout.url}
 
 

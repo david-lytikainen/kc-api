@@ -1,4 +1,5 @@
 from datetime import datetime
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
 
@@ -155,6 +156,10 @@ class QuoteRequest(DtoModel):
 class StatusUpdateRequest(DtoModel):
     status: str
     tracking_link: str | None = None
+
+
+class GalleryCheckoutRequest(DtoModel):
+    resume_token: UUID | None = None
 
 
 class CheckoutConfirmRequest(DtoModel):

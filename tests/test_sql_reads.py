@@ -2,6 +2,7 @@ import asyncio
 from io import BytesIO
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from uuid import uuid4
 
 from fastapi import BackgroundTasks, HTTPException, UploadFile
 import jwt
@@ -10,7 +11,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.datastructures import Headers
 
 from app import main, routes
-from app.dto import CategoryCreateRequest, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, GalleryInquiryRequest, GalleryReorderRequest, QuoteRequest, ReviewRequest, StatusUpdateRequest
+from app.dto import CategoryCreateRequest, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, GalleryCheckoutRequest, GalleryInquiryRequest, GalleryReorderRequest, QuoteRequest, ReviewRequest, StatusUpdateRequest
 from app.models import Base, CommissionCategory, CommissionRequest, GalleryOrder
 from app.reads import read_all, read_one, refresh
 
@@ -199,6 +200,65 @@ class SqlReadTests(unittest.TestCase):
             session.commit()
             with patch.object(routes.secrets, 'randbelow', side_effect=[0, 1]):
                 self.assertEqual(routes.generate_order_number(session), 'KC-100000001')
+
+    def test_gallery_checkout_resumes_only_the_shoppers_open_session(self):
+        item = self.gallery()
+        inquiry = routes.create_gallery_inquiry(item.id, GalleryInquiryRequest(customer_email='buyer@example.com', body='Question'))
+        buyer = GalleryCheckoutRequest.model_validate({'resumeToken': str(uuid4())})
+        other_buyer = GalleryCheckoutRequest(resume_token=uuid4())
+        checkouts = {}
+
+        def create_checkout(**payload):
+            checkout_id = f'cs_{len(checkouts) + 1}'
+            checkout = routes.stripe.checkout.Session.construct_from({
+                'id': checkout_id, 'url': f'https://checkout.stripe.com/{checkout_id}',
+                'status': 'open', 'payment_status': 'unpaid', 'metadata': payload['metadata'],
+            }, None)
+            checkouts[checkout_id] = checkout
+            return checkout
+
+        def sqlite_read(session, model, sql, parameters=None):
+            return read_one(session, model, sql.removesuffix(' for update'), parameters)
+
+        with (
+            patch.object(routes, 'read_one', side_effect=sqlite_read),
+            patch.object(routes.stripe.checkout.Session, 'create', side_effect=create_checkout) as create,
+            patch.object(routes.stripe.checkout.Session, 'retrieve', side_effect=checkouts.__getitem__),
+            patch.object(routes.stripe.checkout.Session, 'expire') as expire,
+        ):
+            original = routes.create_gallery_checkout(item.id, buyer)
+            self.assertEqual(routes.create_gallery_checkout(item.id, buyer), original)
+            for retry in (
+                lambda: routes.create_gallery_checkout(item.id, other_buyer),
+                lambda: routes.create_gallery_checkout(item.id),
+                lambda: routes.create_gallery_inquiry_checkout(inquiry.order_number, buyer),
+            ):
+                with self.assertRaises(HTTPException) as reserved:
+                    retry()
+                self.assertEqual(reserved.exception.status_code, 409)
+            create.assert_called_once()
+            expire.assert_not_called()
+
+            checkouts['cs_1'].status = 'complete'
+            with self.assertRaises(HTTPException) as processing:
+                routes.create_gallery_checkout(item.id, buyer)
+            self.assertIn('still processing', processing.exception.detail)
+            create.assert_called_once()
+
+            checkouts['cs_1'].status = 'expired'
+            replacement = routes.create_gallery_inquiry_checkout(inquiry.order_number, buyer)
+            self.assertNotEqual(replacement, original)
+            self.assertEqual(routes.create_gallery_inquiry_checkout(inquiry.order_number, buyer), replacement)
+            self.assertEqual(create.call_count, 2)
+            expire.assert_not_called()
+
+            checkouts['cs_2'].status = 'complete'
+            checkouts['cs_2'].payment_status = 'paid'
+            with self.assertRaises(HTTPException) as sold:
+                routes.create_gallery_inquiry_checkout(inquiry.order_number, buyer)
+            self.assertIn('just been sold', sold.exception.detail)
+            self.assertTrue(routes.get_gallery_item(item.id).is_sold)
+            self.assertEqual(create.call_count, 2)
 
     def test_commission_status_comments_review_and_admin_list(self):
         category = routes.create_category(CategoryCreateRequest(name='Portrait'), self.auth)

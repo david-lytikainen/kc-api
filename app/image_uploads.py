@@ -14,7 +14,7 @@ def prepare_image_upload(content: bytes, filename: str, content_type: str | None
             if image.mode not in ("RGB", "RGBA", "L", "LA"):
                 image = image.convert("RGBA" if "transparency" in image.info else "RGB")
             output = BytesIO()
-            image.save(output, format="AVIF", quality=50, speed=6)
+            image.save(output, format="AVIF", quality=60, speed=6)
         return output.getvalue(), f"{Path(filename).stem or 'image'}.avif", "image/avif"
     except Exception:
         return content, filename, content_type
