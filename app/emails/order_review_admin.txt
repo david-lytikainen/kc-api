@@ -1,0 +1,6 @@
+A customer left a {rating}-star review for order {order_number}.
+
+Customer: {customer}
+Review: {body}
+
+View the order: {link}

@@ -13,28 +13,31 @@ class DtoModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
-class GalleryItemImageResponse(DtoModel):
-    id: int
-    image_url: str
-    source_image_url: str
-    s3_key: str | None
-    display_order: int
-
-
-class GalleryItemResponse(DtoModel):
+class GallerySummary(DtoModel):
     id: int
     title: str
     description: str
     image_url: str
-    source_image_url: str
-    s3_key: str | None
     price_cents: int | None
     is_sold: bool
     is_published: bool
     display_order: int
+
+
+class GalleryItemImageResponse(DtoModel):
+    id: int
+    image_url: str
+    display_order: int
+
+
+class GalleryItemResponse(GallerySummary):
     created_at: datetime
     updated_at: datetime
     images: list[GalleryItemImageResponse]
+
+
+class CreatedOrderResponse(DtoModel):
+    order_number: str
 
 
 class UserResponse(DtoModel):
@@ -193,6 +196,20 @@ class QuoteItemResponse(DtoModel):
     display_order: int
 
 
+class OrderStatusResponse(DtoModel):
+    status: str
+    tracking_link: str | None
+    updated_at: datetime
+
+
+class OrderQuoteResponse(DtoModel):
+    status: str
+    quote_amount_cents: int
+    payable_amount_cents: int
+    quote_items: list[QuoteItemResponse]
+    updated_at: datetime
+
+
 class CommissionOrderResponse(DtoModel):
     order_kind: str
     order_number: str
@@ -210,7 +227,6 @@ class CommissionOrderResponse(DtoModel):
     quote_amount_cents: int | None
     payable_amount_cents: int | None
     applied_review_discount_cents: int
-    gallery_image_url: str | None
     shipping_name: str | None = None
     shipping_line1: str | None = None
     shipping_line2: str | None = None
@@ -219,13 +235,13 @@ class CommissionOrderResponse(DtoModel):
     shipping_postal_code: str | None = None
     shipping_country: str | None = None
     payment_pending: bool
+    purchased_by_another_buyer: bool = False
     tracking_link: str | None
     quote_items: list[QuoteItemResponse]
     created_at: datetime
     updated_at: datetime
     viewer_is_admin: bool
     files: list[CommissionFileResponse]
-    comments: list[CommissionCommentResponse]
     review: ReviewResponse | None
     can_leave_review: bool
     review_discount_eligible: bool

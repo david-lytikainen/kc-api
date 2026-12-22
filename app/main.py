@@ -9,7 +9,7 @@ from sqlalchemy.schema import CreateColumn, CreateIndex
 
 from app.config import CORS_ORIGIN_LIST, SessionLocal, engine
 from app.models import Base, COMMISSION_STATUS_NAMES, ROLE_NAMES, CommissionStatusType, Role
-from app.routes import router
+from app.routes import router, s3_lifespan
 
 
 logger = logging.getLogger(__name__)
@@ -134,7 +134,8 @@ def sync_schema() -> None:
 async def lifespan(_: FastAPI):
     sync_schema()
     sync_bootstrap_lookup_tables()
-    yield
+    with s3_lifespan():
+        yield
 
 
 def create_app() -> FastAPI:
