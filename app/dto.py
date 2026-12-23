@@ -1,7 +1,18 @@
-from datetime import datetime
+from datetime import datetime, timezone
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, EmailStr, Field
+
+
+def as_utc(value: datetime) -> datetime:
+    # SQLite and legacy timezone-less columns return the stored UTC clock time.
+    if value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+UtcDateTime = Annotated[datetime, AfterValidator(as_utc)]
 
 
 def to_camel(value: str) -> str:
@@ -31,8 +42,8 @@ class GalleryItemImageResponse(DtoModel):
 
 
 class GalleryItemResponse(GallerySummary):
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
     images: list[GalleryItemImageResponse]
 
 
@@ -45,8 +56,8 @@ class UserResponse(DtoModel):
     name: str
     email: str
     role: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class AuthResponse(DtoModel):
@@ -76,8 +87,8 @@ class CategoryResponse(DtoModel):
     id: int
     name: str
     is_archived: bool
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class CommissionFileResponse(DtoModel):
@@ -86,7 +97,7 @@ class CommissionFileResponse(DtoModel):
     file_url: str
     content_type: str
     size_bytes: int
-    created_at: datetime
+    created_at: UtcDateTime
 
 
 class CommissionCommentRequest(DtoModel):
@@ -102,10 +113,10 @@ class CommissionCommentResponse(DtoModel):
     id: int
     author_role: str
     body: str
-    email_sent_at: datetime | None
+    email_sent_at: UtcDateTime | None
     email_error: str | None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class ReviewRequest(DtoModel):
@@ -119,8 +130,8 @@ class ReviewResponse(DtoModel):
     body: str
     discount_awarded: bool
     discount_code: str | None
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class AdminReviewResponse(DtoModel):
@@ -134,9 +145,9 @@ class AdminReviewResponse(DtoModel):
     discount_code: str | None
     stripe_promotion_code_id: str | None
     discount_redeemed_order_number: str | None
-    discount_redeemed_at: datetime | None
-    created_at: datetime
-    updated_at: datetime
+    discount_redeemed_at: UtcDateTime | None
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class PaginatedReviewsResponse(DtoModel):
@@ -178,8 +189,8 @@ class CommissionOrderSummaryResponse(DtoModel):
     status: str
     amount_cents: int | None
     can_open: bool
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
 
 
 class PaginatedOrdersResponse(DtoModel):
@@ -199,7 +210,7 @@ class QuoteItemResponse(DtoModel):
 class OrderStatusResponse(DtoModel):
     status: str
     tracking_link: str | None
-    updated_at: datetime
+    updated_at: UtcDateTime
 
 
 class OrderQuoteResponse(DtoModel):
@@ -207,7 +218,7 @@ class OrderQuoteResponse(DtoModel):
     quote_amount_cents: int
     payable_amount_cents: int
     quote_items: list[QuoteItemResponse]
-    updated_at: datetime
+    updated_at: UtcDateTime
 
 
 class CommissionOrderResponse(DtoModel):
@@ -238,8 +249,8 @@ class CommissionOrderResponse(DtoModel):
     purchased_by_another_buyer: bool = False
     tracking_link: str | None
     quote_items: list[QuoteItemResponse]
-    created_at: datetime
-    updated_at: datetime
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
     viewer_is_admin: bool
     files: list[CommissionFileResponse]
     review: ReviewResponse | None

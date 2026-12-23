@@ -326,6 +326,12 @@ class SqlReadTests(unittest.TestCase):
         summary = routes.list_admin_orders(1, 6, self.auth)
         self.assertEqual(summary.total, 1)
         self.assertEqual(summary.items[0].status, 'Delivered')
+        admin_review = routes.list_admin_reviews(1, 10, self.auth).items[0]
+        for record in (review, admin_review, summary.items[0]):
+            self.assertTrue(record.model_dump(mode='json', by_alias=True)['createdAt'].endswith('Z'))
+        self.assertEqual(admin_review.created_at, review.created_at)
+        offset_review = type(review).model_validate({**review.model_dump(), 'created_at': '2026-12-22T16:35:00-05:00'})
+        self.assertEqual(offset_review.model_dump(mode='json', by_alias=True)['createdAt'], '2026-12-22T21:35:00Z')
 
     def test_commission_checkout_retries_without_expired_review_coupon(self):
         category = routes.create_category(CategoryCreateRequest(name='Portrait'), self.auth)
@@ -522,6 +528,7 @@ class SqlReadTests(unittest.TestCase):
         detail_key = routes.get_gallery_item(item.id).images[0].image_url.removeprefix("https://example.com/")
         client.put_object.assert_called_once()
         self.assertEqual(client.put_object.call_args.kwargs["ContentType"], "image/avif")
+        self.assertRegex(cover_key, r"^gallery/[0-9a-f]{32}-sky\.avif$")
         self.assertEqual(cover_key, detail_key)
         self.assertTrue(routes.get_gallery_cover(item.id).image_url.endswith(cover_key))
         self.assertEqual(Image.open(BytesIO(objects[cover_key])).size, (1600, 800))

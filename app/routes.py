@@ -206,7 +206,7 @@ def upload_gallery_images(files: list[UploadFile], put) -> list[GalleryItemImage
         if len(content) > ORDER_IMAGE_MAX_BYTES:
             raise HTTPException(status_code=400, detail="Each gallery image must be 10MB or smaller.")
         content, filename, content_type = prepare_image_upload(content, upload.filename or "image", upload.content_type)
-        key = f"gallery/{secrets.token_hex(16)}/{Path(filename).name}"
+        key = f"gallery/{secrets.token_hex(16)}-{Path(filename).name}"
         put(key, content, content_type)
         images.append(GalleryItemImage(image_url="", s3_key=key, display_order=index * 10))
     return images
