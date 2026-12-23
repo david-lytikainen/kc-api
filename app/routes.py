@@ -159,10 +159,7 @@ def deliver_order_email(recipient: str, subject: str, order_number: str, templat
 
 def build_gallery_summary(item: GalleryItem) -> GallerySummary:
     cover = item.images[0] if item.images else item
-    key = cover.s3_key
-    if key and key.startswith("gallery/full/"):
-        key = key.replace("gallery/full/", "gallery/thumbs/", 1)
-    return GallerySummary(id=item.id, title=item.title, description=item.description, image_url=build_presigned_s3_url(key, cover.image_url), price_cents=item.price_cents, is_sold=item.is_sold, is_published=item.is_published, display_order=item.display_order)
+    return GallerySummary(id=item.id, title=item.title, description=item.description, image_url=build_presigned_s3_url(cover.s3_key, cover.image_url), price_cents=item.price_cents, is_sold=item.is_sold, is_published=item.is_published, display_order=item.display_order)
 
 
 def build_gallery_item_response(item: GalleryItem) -> GalleryItemResponse:
@@ -208,12 +205,9 @@ def upload_gallery_images(files: list[UploadFile], put) -> list[GalleryItemImage
         content = upload.file.read(ORDER_IMAGE_MAX_BYTES + 1)
         if len(content) > ORDER_IMAGE_MAX_BYTES:
             raise HTTPException(status_code=400, detail="Each gallery image must be 10MB or smaller.")
-        content, filename, content_type, thumbnail = prepare_image_upload(content, upload.filename or "image", upload.content_type)
-        name = f"{secrets.token_hex(16)}/{Path(filename).name}"
-        key = f"gallery/full/{name}" if thumbnail else f"gallery/small/{name}"
+        content, filename, content_type = prepare_image_upload(content, upload.filename or "image", upload.content_type)
+        key = f"gallery/{secrets.token_hex(16)}/{Path(filename).name}"
         put(key, content, content_type)
-        if thumbnail:
-            put(f"gallery/thumbs/{name}", thumbnail, "image/avif")
         images.append(GalleryItemImage(image_url="", s3_key=key, display_order=index * 10))
     return images
 

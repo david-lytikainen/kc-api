@@ -486,13 +486,13 @@ class SqlReadTests(unittest.TestCase):
         first, second = self.gallery(), self.gallery()
         with self.sessions.begin() as session:
             session.execute(text("update gallery_items set s3_key = :key where id = :id"), {"key": "stale", "id": first.id})
-            legacy = GalleryItem(title="Old item", description="Legacy", image_url="", s3_key="gallery/legacy.avif", display_order=100)
+            legacy = GalleryItem(title="Old item", description="Legacy", image_url="", s3_key="gallery/full/legacy.avif", display_order=100)
             session.add(legacy)
         client.generate_presigned_url.reset_mock()
         self.reads.clear()
         summaries = routes.list_gallery_items()
         self.assertEqual(len(self.reads), 2)
-        self.assertEqual([row.image_url for row in summaries], [first.images[0].image_url, second.images[0].image_url, "https://example.com/gallery/legacy.avif"])
+        self.assertEqual([row.image_url for row in summaries], [first.images[0].image_url, second.images[0].image_url, "https://example.com/gallery/full/legacy.avif"])
         self.assertEqual(client.generate_presigned_url.call_count, 3)
         self.assertEqual(routes.get_gallery_cover(first.id), summaries[0])
         self.assertEqual(client.generate_presigned_url.call_count, 4)
@@ -509,7 +509,7 @@ class SqlReadTests(unittest.TestCase):
         edited = routes.update_gallery_item(legacy.id, "Updated", "Description", "", None, [0], [], self.auth)
         self.assertEqual(edited.images[0].image_url, summaries[-1].image_url)
 
-    def test_large_gallery_images_use_a_thumbnail_and_keep_full_detail(self):
+    def test_large_gallery_images_share_one_full_resolution_upload(self):
         client = routes.get_s3_client()
         client.generate_presigned_url = lambda method, Params, ExpiresIn: "https://example.com/" + Params["Key"]
         original = BytesIO()
@@ -520,10 +520,11 @@ class SqlReadTests(unittest.TestCase):
         objects = {call.kwargs["Key"]: call.kwargs["Body"] for call in client.put_object.call_args_list}
         cover_key = routes.list_gallery_items()[0].image_url.removeprefix("https://example.com/")
         detail_key = routes.get_gallery_item(item.id).images[0].image_url.removeprefix("https://example.com/")
-        self.assertEqual(len(objects), 2)
+        client.put_object.assert_called_once()
+        self.assertEqual(client.put_object.call_args.kwargs["ContentType"], "image/avif")
+        self.assertEqual(cover_key, detail_key)
         self.assertTrue(routes.get_gallery_cover(item.id).image_url.endswith(cover_key))
-        self.assertEqual(Image.open(BytesIO(objects[cover_key])).size, (900, 450))
-        self.assertEqual(Image.open(BytesIO(objects[detail_key])).size, (1600, 800))
+        self.assertEqual(Image.open(BytesIO(objects[cover_key])).size, (1600, 800))
 
     def test_failed_gallery_replacement_keeps_previous_images(self):
         old = self.gallery()
