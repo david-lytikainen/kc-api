@@ -266,7 +266,7 @@ def mark_gallery_order_paid(session: Session, order: GalleryOrder | GalleryInqui
     if item and item.reserved_checkout_session_id == order.stripe_checkout_session_id:
         item.reservation_expires_at = None
         item.reserved_checkout_session_id = None
-    if mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number):
+    if mark_review_discount_redeemed(session, checkout_session, order.order_number):
         order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
 
 
@@ -275,6 +275,7 @@ def complete_gallery_payment(session: Session, order: GalleryOrder | GalleryInqu
     if order.stripe_checkout_session_id not in (None, checkout_id):
         raise HTTPException(status_code=409, detail="Another checkout already belongs to this order.")
     if order.is_paid:
+        reconcile_paid_order_review_discount(session, order, checkout_session)
         return
 
     if order.gallery_item_id:
@@ -290,6 +291,7 @@ def complete_gallery_payment(session: Session, order: GalleryOrder | GalleryInqu
         refresh(session, order)
         if order.stripe_checkout_session_id != checkout_id:
             raise HTTPException(status_code=409, detail="Another checkout already belongs to this order.")
+        reconcile_paid_order_review_discount(session, order, checkout_session)
         return
 
     order.stripe_checkout_session_id = checkout_id
@@ -331,29 +333,45 @@ def available_review_promotion_code(session: Session, customer_email: str) -> st
 
 
 def checkout_promotion_code_id(checkout_session: dict) -> str | None:
-    discounts = checkout_session.get("total_details", {}).get("breakdown", {}).get("discounts", [])
-    for entry in discounts:
-        promotion_code = (entry.get("discount") or {}).get("promotion_code")
+    breakdown = (checkout_session.get("total_details") or {}).get("breakdown") or {}
+    discounts = checkout_session.get("discounts") or []
+    for discount in [*discounts, *(entry.get("discount") for entry in breakdown.get("discounts") or [])]:
+        if not isinstance(discount, dict):
+            continue
+        promotion_code = discount.get("promotion_code")
         if isinstance(promotion_code, dict):
-            return promotion_code.get("id")
+            promotion_code = promotion_code.get("id")
         if promotion_code:
             return promotion_code
     return None
 
 
 def checkout_discount_cents(checkout_session: dict) -> int:
-    return int(checkout_session.get("total_details", {}).get("amount_discount") or 0)
+    return int((checkout_session.get("total_details") or {}).get("amount_discount") or 0)
 
 
-def mark_review_discount_redeemed(session: Session, promotion_code_id: str | None, order_number: str) -> bool:
+def mark_review_discount_redeemed(session: Session, checkout_session: dict, order_number: str) -> bool:
+    promotion_code_id = checkout_promotion_code_id(checkout_session)
+    if not promotion_code_id and checkout_discount_cents(checkout_session) and not checkout_session["total_details"].get("breakdown"):
+        try:
+            expanded_checkout = stripe.checkout.Session.retrieve(checkout_session["id"], expand=["total_details.breakdown"])
+        except stripe.StripeError as exc:
+            raise HTTPException(status_code=503, detail="Unable to verify the checkout discount. Please retry payment confirmation.") from exc
+        promotion_code_id = checkout_promotion_code_id(expanded_checkout)
     if not promotion_code_id:
         return False
-    review = read_one(session, CustomerReview, "select * from customer_reviews where stripe_promotion_code_id = :stripe_promotion_code_id", {"stripe_promotion_code_id": promotion_code_id})
-    if not review or review.discount_redeemed_at:
-        return False
-    review.discount_redeemed_order_number = order_number
-    review.discount_redeemed_at = datetime.now(timezone.utc)
-    return True
+    result = session.execute(
+        update(CustomerReview.__table__)
+        .where(CustomerReview.stripe_promotion_code_id == promotion_code_id, CustomerReview.discount_redeemed_at.is_(None))
+        .values(discount_redeemed_order_number=order_number, discount_redeemed_at=datetime.now(timezone.utc))
+    )
+    return result.rowcount == 1
+
+
+def reconcile_paid_order_review_discount(session: Session, order: CommissionRequest | GalleryOrder | GalleryInquiry, checkout_session: dict) -> None:
+    if order.stripe_checkout_session_id == checkout_session["id"] and mark_review_discount_redeemed(session, checkout_session, order.order_number):
+        order.applied_review_discount_cents = checkout_discount_cents(checkout_session)
+        session.commit()
 
 
 def create_checkout_session(*, success_url: str, cancel_url: str, customer_email: str | None, amount_cents: int, product_name: str, metadata: dict[str, str], require_billing_address: bool = False, promotion_code_id: str | None = None) -> stripe.checkout.Session:
@@ -375,6 +393,16 @@ def create_checkout_session(*, success_url: str, cancel_url: str, customer_email
         checkout_payload["billing_address_collection"] = "required"
     if customer_email:
         checkout_payload["customer_email"] = customer_email
+    try:
+        return stripe.checkout.Session.create(**checkout_payload)
+    except stripe.InvalidRequestError as exc:
+        message = exc.user_message or ""
+        coupon_expired = exc.code == "coupon_expired" or (message.startswith("Coupon ") and message.endswith(" is expired and cannot be applied."))
+        if not promotion_code_id or not coupon_expired:
+            raise
+        logger.info("Review coupon expired while starting checkout for %s", metadata["order_number"])
+        checkout_payload.pop("discounts")
+        checkout_payload["allow_promotion_codes"] = True
     return stripe.checkout.Session.create(**checkout_payload)
 
 
@@ -718,10 +746,7 @@ def get_gallery_inquiry_or_404(session: Session, order_number: str) -> GalleryIn
 def complete_commission_payment(session: Session, order: CommissionRequest, checkout_session: dict, background_tasks: BackgroundTasks) -> None:
     checkout_session_id = checkout_session["id"]
     if order.stripe_checkout_session_id:
-        if order.stripe_checkout_session_id == checkout_session_id and mark_review_discount_redeemed(
-            session, checkout_promotion_code_id(checkout_session), order.order_number
-        ):
-            session.commit()
+        reconcile_paid_order_review_discount(session, order, checkout_session)
         return
     if status_name(order) not in {STATUS_PAYMENT, LEGACY_STATUS_QUOTED}:
         return
@@ -742,9 +767,10 @@ def complete_commission_payment(session: Session, order: CommissionRequest, chec
     )
     if result.rowcount != 1:
         refresh(session, order)
+        reconcile_paid_order_review_discount(session, order, checkout_session)
         return
 
-    mark_review_discount_redeemed(session, checkout_promotion_code_id(checkout_session), order.order_number)
+    mark_review_discount_redeemed(session, checkout_session, order.order_number)
     session.commit()
     background_tasks.add_task(deliver_order_email, ADMIN_EMAIL, f"Payment received for commission order {order.order_number}", order.order_number, "order_paid_admin.txt", customer_name=order.customer_name, order_kind="commission")
     refresh(session, order)

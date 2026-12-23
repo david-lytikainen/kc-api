@@ -14,7 +14,7 @@ from starlette.datastructures import Headers
 
 from app import main, routes
 from app.dto import CategoryCreateRequest, CategoryUpdateRequest, CheckoutConfirmRequest, CommissionCommentRequest, GalleryCheckoutRequest, GalleryInquiryRequest, GalleryReorderRequest, QuoteRequest, ReviewRequest, StatusUpdateRequest
-from app.models import Base, CommissionCategory, CommissionFile, CommissionRequest, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryOrder
+from app.models import Base, CommissionCategory, CommissionFile, CommissionRequest, CustomerReview, GalleryInquiry, GalleryInquiryComment, GalleryItem, GalleryOrder
 from app.reads import read_all, read_one
 
 
@@ -326,6 +326,87 @@ class SqlReadTests(unittest.TestCase):
         summary = routes.list_admin_orders(1, 6, self.auth)
         self.assertEqual(summary.total, 1)
         self.assertEqual(summary.items[0].status, 'Delivered')
+
+    def test_commission_checkout_retries_without_expired_review_coupon(self):
+        category = routes.create_category(CategoryCreateRequest(name='Portrait'), self.auth)
+        receipt = routes.create_commission_request(self.tasks, 'Buyer', 'buyer@example.com', '1234567890', category.id, '', 'Portrait', 'Oil', 'Large', [])
+        number = receipt.order_number
+        routes.set_order_quote(number, QuoteRequest(quote_amount='123.45'), self.tasks, self.auth)
+        checkout = routes.stripe.checkout.Session.construct_from({'url': 'https://checkout.stripe.com/cs_test'}, None)
+        expired = routes.stripe.InvalidRequestError('Coupon test is expired and cannot be applied.', param=None)
+        with patch.object(routes, 'available_review_promotion_code', return_value='promo_review'), patch.object(routes.stripe.checkout.Session, 'create', side_effect=[expired, checkout]) as create:
+            self.assertEqual(routes.create_order_checkout(number), {'url': checkout.url})
+        discounted, fallback = [call.kwargs for call in create.call_args_list]
+        self.assertEqual(discounted.pop('discounts'), [{'promotion_code': 'promo_review'}])
+        self.assertTrue(fallback.pop('allow_promotion_codes'))
+        self.assertEqual(fallback, discounted)
+
+    def test_paid_checkout_consumes_review_reward_for_all_purchase_types(self):
+        for index, kind in enumerate(('gallery', 'gallery_inquiry', 'commission')):
+            with self.subTest(kind=kind):
+                email = f'{kind}@example.com'
+                promotion_code = f'promo_{kind}'
+                checkout = routes.stripe.checkout.Session.construct_from({'id': f'cs_{kind}', 'url': 'https://checkout.stripe.com/cs_test'}, None)
+                with self.sessions() as session:
+                    session.add(CustomerReview(order_number=f'KC-10000000{index}', order_kind=kind, customer_email=email, rating=5, body='Great', discount_awarded=True, stripe_promotion_code_id=promotion_code))
+                    session.commit()
+
+                with patch.object(routes.stripe.checkout.Session, 'create', return_value=checkout) as create:
+                    if kind == 'gallery':
+                        routes.create_gallery_checkout(self.gallery().id, self.tasks)
+                        self.assertTrue(create.call_args.kwargs['allow_promotion_codes'])
+                    elif kind == 'gallery_inquiry':
+                        inquiry = routes.create_gallery_inquiry(self.gallery().id, GalleryInquiryRequest(customer_email=email, body='Interested'), self.tasks)
+                        routes.create_gallery_inquiry_checkout(inquiry.order_number, self.tasks)
+                    else:
+                        category = routes.create_category(CategoryCreateRequest(name='Portrait'), self.auth)
+                        order = routes.create_commission_request(self.tasks, 'Buyer', email, '1234567890', category.id, '', 'Portrait', 'Oil', 'Large', [])
+                        routes.set_order_quote(order.order_number, QuoteRequest(quote_amount='25'), self.tasks, self.auth)
+                        routes.create_order_checkout(order.order_number)
+                    if kind != 'gallery':
+                        self.assertEqual(create.call_args.kwargs['discounts'], [{'promotion_code': promotion_code}])
+
+                checkout.metadata = create.call_args.kwargs['metadata']
+                checkout.amount_subtotal = 2500
+                checkout.customer_details = {'email': email}
+                checkout.payment_status = 'paid'
+                checkout.total_details = {'amount_discount': 250, 'breakdown': None}
+                expanded_checkout = routes.stripe.checkout.Session.construct_from(dict(checkout), None)
+                expanded_checkout.total_details = {'amount_discount': 250, 'breakdown': {'discounts': [{'discount': {'promotion_code': {'id': promotion_code}}}]}}
+                if kind != 'gallery':
+                    checkout.discounts = [{'promotion_code': promotion_code}]
+                event = {'type': 'checkout.session.completed', 'data': {'object': checkout}}
+                number = checkout.metadata['order_number']
+                self.tasks.tasks.clear()
+
+                with (
+                    patch.object(routes, 'STRIPE_WEBHOOK_SECRET', 'whsec_test'),
+                    patch.object(routes.stripe.Webhook, 'construct_event', return_value=event),
+                    patch.object(routes.stripe.checkout.Session, 'retrieve', side_effect=lambda _, **kwargs: expanded_checkout if kwargs else checkout) as retrieve,
+                ):
+                    confirmation = CheckoutConfirmRequest(checkout_session_id=checkout.id)
+                    request = Mock(body=AsyncMock(return_value=b'{}'))
+                    if kind == 'commission':
+                        paid = routes.confirm_checkout(number, confirmation, self.tasks)
+                    else:
+                        asyncio.run(routes.stripe_webhook(request, self.tasks, 'test-signature'))
+                        paid = routes.get_order(number, None)
+                    self.assertEqual(paid.applied_review_discount_cents, 250)
+                    if kind == 'gallery':
+                        retrieve.assert_called_once_with(checkout.id, expand=['total_details.breakdown'])
+                    with self.sessions() as session:
+                        self.assertIsNone(routes.available_review_promotion_code(session, email))
+                        self.assertEqual(session.scalar(text('select discount_redeemed_order_number from customer_reviews where customer_email = :email'), {'email': email}), number)
+                        # Simulate a payment recorded by the old code without its reward redemption.
+                        session.execute(text('update customer_reviews set discount_redeemed_at = null, discount_redeemed_order_number = null where customer_email = :email'), {'email': email})
+                        session.commit()
+
+                    scheduled_emails = len(self.tasks.tasks)
+                    routes.confirm_checkout(number, confirmation, self.tasks)
+                    asyncio.run(routes.stripe_webhook(request, self.tasks, 'test-signature'))
+                    self.assertEqual(len(self.tasks.tasks), scheduled_emails)
+                with self.sessions() as session:
+                    self.assertIsNone(routes.available_review_promotion_code(session, email))
 
     def test_sold_to_another_buyer_only_on_unpaid_inquiry(self):
         item = self.gallery()
